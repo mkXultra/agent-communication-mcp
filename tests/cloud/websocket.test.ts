@@ -124,12 +124,12 @@ describe('wait_for_messages over WebSocket', () => {
     expect((await membersOf(api, 'frames')).alice!.lastReadSeq).toBe(stored.latestSeq);
   });
 
-  it('declares up to 300 seconds (the tool maximum) and 30 seconds when no timeout is given; 301 is rejected', async () => {
+  it('declares a two-hour wait in 300-second intervals, defaults to 30 seconds and rejects 7201', async () => {
     await setupRoom('timeouts', ['alice', 'bob']);
     const aliceWaiting = async () => (await membersOf(api, 'timeouts')).alice!.waiting === true;
 
-    const longest = client.call<WaitResult>('wait_for_messages', { roomName: 'timeouts', timeout: 300 });
-    await waitUntil(aliceWaiting, 5000, 'alice waiting (300 s)');
+    const longest = client.call<WaitResult>('wait_for_messages', { roomName: 'timeouts', timeout: 7200 });
+    await waitUntil(aliceWaiting, 5000, 'alice waiting (2 h)');
     expect(proxy.clientFrames).toEqual([{ type: 'wait_start', requestId: expect.any(String), timeoutSeconds: 300 }]);
     await agents.of('bob').call('send_message', { roomName: 'timeouts', message: 'within 300 seconds' });
     expect((await longest).messages.map((m) => m.message)).toEqual(['within 300 seconds']);
@@ -142,8 +142,8 @@ describe('wait_for_messages over WebSocket', () => {
     expect((await byDefault).messages.map((m) => m.message)).toEqual(['within 30 seconds']);
 
     proxy.clientFrames.length = 0;
-    await expect(client.call('wait_for_messages', { roomName: 'timeouts', timeout: 301 })).rejects.toThrow(
-      "Validation failed for field 'timeout': Timeout cannot exceed 300000ms",
+    await expect(client.call('wait_for_messages', { roomName: 'timeouts', timeout: 7201 })).rejects.toThrow(
+      "Validation failed for field 'timeout': Timeout cannot exceed 7200000ms",
     );
     expect(proxy.clientFrames).toEqual([]);
   });

@@ -1,4 +1,4 @@
-// wait_for_messages with `timeout: 0`: wait until a message arrives (docs/cloud-architecture.md §5.4, 無期限待機).
+// Long-running finite and indefinite wait_for_messages calls (docs/cloud-architecture.md §5.4).
 // The real agora runs with WAIT_TIMEOUT_MAX_SECONDS=2, so it drops a declared wait after 2 seconds and the client has
 // to declare it again several times within one test (in production the server keeps a wait 300 seconds). A pass-through
 // proxy records the frames the client sends with their times, the long polls, and refuses WebSocket upgrades on demand.
@@ -18,7 +18,7 @@ function queryOf(path: string): URLSearchParams {
   return new URL(path, 'http://proxy').searchParams;
 }
 
-describe('wait_for_messages without a time limit (timeout 0)', () => {
+describe('long-running wait_for_messages', () => {
   let agora: AgoraInstance;
   let token: string;
   let proxy: AgoraProxy;
@@ -68,13 +68,13 @@ describe('wait_for_messages without a time limit (timeout 0)', () => {
   const longPolls = (roomName: string) =>
     proxy.requests.filter((r) => r.method === 'GET' && r.path.startsWith(`/rooms/${roomName}/messages?`) && queryOf(r.path).has('wait'));
 
-  it('declares the wait again before the server drops it, and returns the message that arrives after several declarations', async () => {
+  it.each([0, 7_200_000])('renews a wait (timeout %i ms) and returns a message after several declarations', async (timeout) => {
     const roomName = 'redeclare';
     const backend = backendWith();
     await setupRoom(backend, roomName);
 
     let settled = false;
-    const waiting = backend.messaging.waitForMessages({ agentName: 'alice', roomName, timeout: 0 }).finally(() => {
+    const waiting = backend.messaging.waitForMessages({ agentName: 'alice', roomName, timeout }).finally(() => {
       settled = true;
     });
     await waitUntil(() => proxy.clientFrames.length > 0, 5000, 'first wait_start');

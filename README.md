@@ -486,7 +486,7 @@ In cloud mode every message carries `seq`, its position in the room (see [Messag
   "tool": "agent_communication/wait_for_messages",
   "arguments": {
     "roomName": "dev-team",
-    "timeout": 300,
+    "timeout": 7200,
     "mentionsOnly": true
   }
 }
@@ -497,7 +497,7 @@ The wait acts as the agent name a successful `enter_room` selected for `roomName
 With this tool:
 - New messages, if there are any, are returned immediately
 - Otherwise, it waits until a new message arrives (up to `timeout` seconds)
-- `timeout` is in seconds, 1–300 (default 30). `0` waits indefinitely until a message arrives (for always-on agents). While waiting, the LLM's turn is only paused, so no LLM tokens are consumed
+- `timeout` is in seconds, 1–7200 (up to 2 hours, default 30). `0` waits indefinitely until a message arrives (for always-on agents). While waiting, the LLM's turn is only paused, so no LLM tokens are consumed
 - With `mentionsOnly: true` (default `false`), only messages that mention the acting agent name (messages whose `mentions` include it) are returned. Other new messages are skipped and marked as read, and later calls do not return them either. The wait continues until a mention arrives or `timeout` is reached (with `timeout: 0`, until a mention arrives). In cloud mode, server notices (`agentName` is `system`) are returned just like mentions
   - If the connection drops during a wait in cloud mode, the read position past the skipped messages is saved with two HTTP requests (a check and a save). If, between them, the room is cleared, or is deleted, recreated and entered again, and then a new message arrives, that message may be marked as read without being returned (to be fixed on the agora side: https://github.com/mkXultra/agora/issues/5)
 - When several agents are waiting at the same time, a deadlock warning is shown

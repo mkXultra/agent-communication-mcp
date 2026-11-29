@@ -2,6 +2,7 @@
 // このファイルは実際の実装に合わせて作成されています
 
 import { z } from 'zod';
+import { WAIT_CONSTANTS } from '../features/messaging/constants.js';
 
 // 共通のバリデーションルール（実装済み）
 const roomNameSchema = z
@@ -96,7 +97,7 @@ export const getMessagesOutputSchema = z.object({
   hasMore: z.boolean(),
 });
 
-// wait_for_messages ツール（timeout はミリ秒。ツール定義の 1〜300 秒・既定 30 秒と同じ範囲で、0 はメッセージが届くまで無期限に待つ）
+// wait_for_messages ツール（timeout はミリ秒。0 はメッセージが届くまで無期限に待つ）
 // mentionsOnly は agentName 宛のメンションを含むメッセージだけを返す（それ以外は既読にして待ち続ける）
 export const waitForMessagesInputSchema = z.object({
   agentName: agentNameSchema,
@@ -104,7 +105,7 @@ export const waitForMessagesInputSchema = z.object({
   timeout: z.number()
     .int()
     .refine((timeout) => timeout === 0 || timeout >= 1000, 'Timeout must be at least 1000ms, or 0 to wait until a message arrives')
-    .refine((timeout) => timeout <= 300000, 'Timeout cannot exceed 300000ms')
+    .refine((timeout) => timeout <= WAIT_CONSTANTS.MAX_TIMEOUT, `Timeout cannot exceed ${WAIT_CONSTANTS.MAX_TIMEOUT}ms`)
     .optional()
     .default(30000),
   mentionsOnly: z.boolean().optional().default(false),

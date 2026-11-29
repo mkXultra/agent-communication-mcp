@@ -238,19 +238,19 @@ describe('Wait For Messages E2E Tests', () => {
       expect(result.messages.map((m: { message: string }) => m.message)).toEqual(['Worth the wait']);
     });
 
-    it('should accept a timeout of 300 seconds and reject 301', async () => {
+    it('should accept a timeout of 7200 seconds and reject 7201', async () => {
       const room = await setupRoom('max-timeout-room', ['sender', 'waiter']);
       const waiter = room.get('waiter')!;
 
-      const waiting = waiter.call('wait_for_messages', { roomName: 'max-timeout-room', timeout: 300 });
+      const waiting = waiter.call('wait_for_messages', { roomName: 'max-timeout-room', timeout: 7200 });
       setTimeout(() => {
-        void room.get('sender')!.call('send_message', { roomName: 'max-timeout-room', message: 'Within 300 seconds' });
+        void room.get('sender')!.call('send_message', { roomName: 'max-timeout-room', message: 'Within two hours' });
       }, 500);
       const result = await waiting;
-      expect(result.messages.map((m: { message: string }) => m.message)).toEqual(['Within 300 seconds']);
+      expect(result.messages.map((m: { message: string }) => m.message)).toEqual(['Within two hours']);
 
-      await expect(waiter.call('wait_for_messages', { roomName: 'max-timeout-room', timeout: 301 })).rejects.toThrow(
-        "Validation failed for field 'timeout': Timeout cannot exceed 300000ms",
+      await expect(waiter.call('wait_for_messages', { roomName: 'max-timeout-room', timeout: 7201 })).rejects.toThrow(
+        "Validation failed for field 'timeout': Timeout cannot exceed 7200000ms",
       );
     });
 

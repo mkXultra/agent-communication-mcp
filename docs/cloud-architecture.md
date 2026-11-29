@@ -734,7 +734,7 @@ ToolRegistry → Adapters → HTTPクライアント → Cloudflare
 | `list_rooms` の `lastMessageAt`（クラウドモードのみ） | `Room.lastMessageAt` | null なら省略。ファイルモードは出さない |
 | `list_room_users` の `users[].name` / `status` | `members[].agentName` / `status` | 名前の付け替え |
 | `wait_for_messages` の `hasNewMessages` | `messages.length > 0` | 導出 |
-| `wait_for_messages` の `timeout`（最大300秒） | `wait`（最大30秒） | 分割して複数回待機する |
+| `wait_for_messages` の `timeout`（最大7200秒） | `wait`（最大30秒） | 分割して複数回待機する |
 
 ### 5.3 移行時に注意が必要な既存実装
 
@@ -758,7 +758,7 @@ ToolRegistry → Adapters → HTTPクライアント → Cloudflare
 
 ロングポーリングを既定にしない理由は §6 に記す。既読位置はどちらの場合も Room DO の `members.last_read_seq` で管理し、更新は `max(現在値, seq)` として後退させない。seq は、WebSocket の `read` ではクライアントが送る値（その接続で配信済みの最大 seq まで）、HTTP の `markRead` では `nextCursor`（走査した最大 seq。`before` 付きの降順の取得では `before - 1` まで）。
 
-**無期限待機（常駐エージェント向け）**: `wait_for_messages` の `timeout` に `0` を渡すとメッセージが届くまで無期限に待つ。MCP サーバーは `wait_start`（サーバー側の上限 300 秒）を届くまで再発行し、切断されれば再接続する。待機中は LLM のターンが止まっているだけでトークンを消費せず、Room DO も Hibernation で課金されない。再発行のたびに `last_seen_at` が更新されるので D12 のアイドル退室にも当たらない。在室 agent の全員がこうして待つと D3 の警告は誰にも届かないので、agora は全員待機が 30 分続いたら `system` のメッセージで知らせる（続けば 90・210 分にも。1 つの全員待機の期間に 3 回まで。D18、§3.2「全員待機の通知」）。MCP は 0.5.4 以降、この通知をすべての経路（WebSocket・ロングポール・`mentionsOnly`・`get_messages`）で返す（0.5.3 は WebSocket の経路と `get_messages` の `mentionsOnly` で捨てていた。§3.2「全員待機の通知」の MCP クライアントの項）。`timeout` の有限値は 1〜300 秒（既定 30 秒）で、内部バリデータもツール定義と同じ 300 秒を上限にする。MCP クライアント側のツール呼び出しタイムアウト（Codex `tool_timeout_sec`、Claude Code `MCP_TOOL_TIMEOUT`）は利用者が延ばす必要がある。
+**無期限待機（常駐エージェント向け）**: `wait_for_messages` の `timeout` に `0` を渡すとメッセージが届くまで無期限に待つ。MCP サーバーは `wait_start`（サーバー側の上限 300 秒）を届くまで再発行し、切断されれば再接続する。待機中は LLM のターンが止まっているだけでトークンを消費せず、Room DO も Hibernation で課金されない。再発行のたびに `last_seen_at` が更新されるので D12 のアイドル退室にも当たらない。在室 agent の全員がこうして待つと D3 の警告は誰にも届かないので、agora は全員待機が 30 分続いたら `system` のメッセージで知らせる（続けば 90・210 分にも。1 つの全員待機の期間に 3 回まで。D18、§3.2「全員待機の通知」）。MCP は 0.5.4 以降、この通知をすべての経路（WebSocket・ロングポール・`mentionsOnly`・`get_messages`）で返す（0.5.3 は WebSocket の経路と `get_messages` の `mentionsOnly` で捨てていた。§3.2「全員待機の通知」の MCP クライアントの項）。`timeout` の有限値は 1〜7200 秒（既定 30 秒）。有限の待機でも、期限がサーバー側の待機上限を超える場合は同じ `wait_start` を再発行する。MCP クライアント側のツール呼び出しタイムアウト（Codex `tool_timeout_sec`、Claude Code `MCP_TOOL_TIMEOUT`）は利用者が延ばす必要がある。
 
 キープアライブはアプリ層の JSON `ping` ではなく、WebSocket プロトコルの ping/pong または `setWebSocketAutoResponse` を使う。アプリ層の `ping` は DO を起こして課金対象になる。
 

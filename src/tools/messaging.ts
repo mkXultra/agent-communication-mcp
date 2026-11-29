@@ -1,5 +1,6 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { WAIT_CONSTANTS } from '../features/messaging/constants.js';
 import {
   sendMessageSchema,
   getMessagesSchema,
@@ -149,6 +150,8 @@ export const getMessagesTool: Tool = {
   }
 };
 
+const maxWaitSeconds = WAIT_CONSTANTS.MAX_TIMEOUT / 1000;
+
 export const waitForMessagesTool: Tool = {
   name: 'agent_communication_wait_for_messages',
   description: 'Wait for new messages in a room as the agent that entered it on this MCP connection (agent_communication_enter_room). This tool will block until new messages are available or the timeout is reached. Returns immediately if new messages are already available since the last check.',
@@ -161,9 +164,9 @@ export const waitForMessagesTool: Tool = {
       },
       timeout: {
         type: 'number',
-        description: 'Maximum time to wait for new messages in seconds (1-300). 0 = メッセージが届くまで無期限に待つ（常駐エージェント向け）',
+        description: `Maximum time to wait for new messages in seconds (1-${maxWaitSeconds}). 0 = メッセージが届くまで無期限に待つ（常駐エージェント向け）`,
         minimum: 0,
-        maximum: 300,
+        maximum: maxWaitSeconds,
         default: 30
       },
       mentionsOnly: {

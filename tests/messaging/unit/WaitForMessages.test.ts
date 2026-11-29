@@ -417,12 +417,12 @@ describe('WaitForMessages', () => {
         timeout: 500
       })).rejects.toThrow(ValidationError);
 
-      // Timeout too high (the tool allows 300 seconds)
+      // Timeout too high (the tool allows 7200 seconds)
       await expect(messageService.waitForMessages({
         agentName: 'alice',
         roomName: 'test-room',
-        timeout: 300001
-      })).rejects.toThrow("Validation failed for field 'timeout': Timeout cannot exceed 300000ms");
+        timeout: 7_200_001
+      })).rejects.toThrow("Validation failed for field 'timeout': Timeout cannot exceed 7200000ms");
 
       // Negative
       await expect(messageService.waitForMessages({
@@ -482,21 +482,21 @@ describe('WaitForMessages', () => {
       expect(endTime - startTime).toBeLessThan(1000);
     });
 
-    it('should accept the maximum timeout of 300000ms', async () => {
+    it('should accept the maximum timeout of 7200000ms', async () => {
       const waitPromise = messageService.waitForMessages({
         agentName: 'alice',
         roomName: 'test-room',
-        timeout: 300000
+        timeout: 7_200_000
       });
 
       await new Promise(resolve => setTimeout(resolve, 50));
       const waitingAgentsPath = path.join(testDataDir, 'rooms', 'test-room', 'waiting_agents.json');
       const waitingAgents = JSON.parse(await fs.readFile(waitingAgentsPath, 'utf-8'));
-      expect(waitingAgents).toEqual([expect.objectContaining({ agentName: 'alice', timeout: 300000 })]);
+      expect(waitingAgents).toEqual([expect.objectContaining({ agentName: 'alice', timeout: 7_200_000 })]);
 
-      await messageService.sendMessage({ agentName: 'bob', roomName: 'test-room', message: 'Within five minutes' });
+      await messageService.sendMessage({ agentName: 'bob', roomName: 'test-room', message: 'Within two hours' });
       const result = await waitPromise;
-      expect(result.messages.map(m => m.message)).toEqual(['Within five minutes']);
+      expect(result.messages.map(m => m.message)).toEqual(['Within two hours']);
       expect(result.timedOut).toBe(false);
     });
   });
