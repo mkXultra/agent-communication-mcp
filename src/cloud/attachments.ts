@@ -16,8 +16,8 @@ import {
   ValidationError,
 } from '../errors/index.js';
 
-/** docs/cloud-architecture.md §9 `MAX_ATTACHMENT_BYTES`: 10 MB per file. */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+/** docs/cloud-architecture.md §9 `MAX_ATTACHMENT_BYTES`: 100 MiB (104857600 bytes, inclusive) per file. */
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 /** docs/api.yaml `sendMessage.attachments.maxItems`. */
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 /** The Content-Type of a file whose extension is not in {@link CONTENT_TYPES}. */
@@ -115,7 +115,8 @@ export type SaveTarget = { directory: string } | { file: string };
 
 /**
  * The checks send_message makes before it uploads anything, without calling the API: at most 10 paths, each a
- * readable regular file of 1 byte to 10 MB. Relative paths are resolved against the MCP server's working directory.
+ * readable regular file of 1 byte to 100 MiB (104857600 bytes, inclusive). Relative paths are resolved against the MCP
+ * server's working directory.
  */
 export async function inspectAttachments(paths: unknown): Promise<LocalAttachment[]> {
   if (!Array.isArray(paths) || !paths.every((item): item is string => typeof item === 'string')) {

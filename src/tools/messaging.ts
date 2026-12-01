@@ -41,7 +41,7 @@ export const cloudSendMessageTool: Tool = {
         type: 'array',
         items: { type: 'string' },
         maxItems: 10,
-        description: 'Paths of local files to attach (up to 10 files, 10 MB each). Relative paths are resolved from the working directory of the MCP server'
+        description: 'Paths of local files to attach (up to 10 files, 100 MiB (104857600 bytes) each). Relative paths are resolved from the working directory of the MCP server'
       }
     }
   }

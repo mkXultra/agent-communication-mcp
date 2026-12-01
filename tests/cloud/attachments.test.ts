@@ -7,8 +7,8 @@
 // the request (it never reaches agora) or holds a response agora has already sent.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
-import { randomBytes, randomUUID } from 'crypto';
-import { promises as fs } from 'fs';
+import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createReadStream, promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -34,6 +34,7 @@ const agoraUrl = process.env.AGENT_COMM_API_URL!;
 const token = process.env.AGENT_COMM_TOKEN!;
 
 const TEN_MB = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 interface ToolAttachment {
@@ -102,6 +103,13 @@ async function roomStatus(api: CloudApiClient, roomName: string): Promise<ApiRoo
   return api.request('GET', `/rooms/${roomName}/status`);
 }
 
+/** SHA-256 of a file, read as a stream (the fixture is not loaded whole into memory again). */
+async function sha256Of(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 describe('file attachments in cloud mode', () => {
   let proxy: AgoraProxy;
   let client: McpTestClient;
@@ -165,6 +173,9 @@ describe('file attachments in cloud mode', () => {
       expect(download.inputSchema.required).toEqual(['roomName', 'attachmentId', 'savePath']);
       const send = tools.find((tool) => tool.name === 'agent_communication_send_message')!;
       expect(send.inputSchema.properties.attachments).toMatchObject({ type: 'array', items: { type: 'string' }, maxItems: 10 });
+      expect(send.inputSchema.properties.attachments.description).toBe(
+        'Paths of local files to attach (up to 10 files, 100 MiB (104857600 bytes) each). Relative paths are resolved from the working directory of the MCP server',
+      );
       expect(send.inputSchema.required).toEqual(['roomName', 'message']);
     } finally {
       await transport.close();
@@ -265,13 +276,27 @@ describe('file attachments in cloud mode', () => {
     expect(proxy.countRequests('POST', '/rooms/plain/attachments')).toBe(0);
   });
 
-  it('accepts 10 files and a file of exactly 10 MB', async () => {
+  it('accepts 10 files and a sparse file larger than 10 MiB, streaming it back byte for byte', async () => {
     await setupRoom(client, 'limits', ['alice']);
-    const exact = await sparseFile('exactly-10mb.bin', TEN_MB);
-    await client.call('send_message', { roomName: 'limits', message: 'big', attachments: [exact] });
-    expect(await attachmentsOf(client, 'limits')).toEqual([
-      { id: expect.stringMatching(UUID), name: 'exactly-10mb.bin', size: TEN_MB, contentType: 'application/octet-stream' },
-    ]);
+    const overTen = await sparseFile('over-10mib.bin', TEN_MB + 1);
+    await client.call('send_message', { roomName: 'limits', message: 'big', attachments: [overTen] });
+    const [attachment] = await attachmentsOf(client, 'limits');
+    expect(attachment).toEqual({
+      id: expect.stringMatching(UUID),
+      name: 'over-10mib.bin',
+      size: TEN_MB + 1,
+      contentType: 'application/octet-stream',
+    });
+
+    // The bytes really crossed the HTTP API: the upload stream and the download stream have the same SHA-256.
+    const directory = await saveDirectory('over-10mib');
+    const saved = await client.call<DownloadResult>('download_attachment', {
+      roomName: 'limits',
+      attachmentId: attachment!.id,
+      savePath: directory,
+    });
+    expect(saved).toEqual({ path: path.join(directory, 'over-10mib.bin'), name: 'over-10mib.bin', size: TEN_MB + 1, contentType: 'application/octet-stream' });
+    expect(await sha256Of(saved.path)).toBe(await sha256Of(overTen));
 
     const ten = await Promise.all(Array.from({ length: 10 }, (_, i) => localFile(`part-${i}.json`, JSON.stringify({ part: i }))));
     await client.call('send_message', { roomName: 'limits', message: 'many', attachments: ten });
@@ -280,11 +305,11 @@ describe('file attachments in cloud mode', () => {
     );
   });
 
-  it('checks every file before uploading anything: a missing path, over 10 MB, 11 files, a directory, an empty file', async () => {
+  it('checks every file before uploading anything: a missing path, over 100 MiB, 11 files, a directory, an empty file', async () => {
     await setupRoom(client, 'precheck', ['alice']);
     const ok = await localFile('ok.txt', 'fine');
     const missing = path.join(workDir, 'upload', 'missing.txt');
-    const tooLarge = await sparseFile('too-large.bin', TEN_MB + 1);
+    const tooLarge = await sparseFile('too-large.bin', MAX_FILE_BYTES + 1);
     const directory = path.join(workDir, 'upload');
     const empty = await localFile('empty.txt', '');
     proxy.reset();
@@ -295,7 +320,7 @@ describe('file attachments in cloud mode', () => {
     expect(await toolError(send([ok, missing]))).toEqual({ code: invalid, message: `File not found: ${missing}` });
     expect(await toolError(send([ok, tooLarge]))).toEqual({
       code: invalid,
-      message: `Attachment '${tooLarge}' exceeds maximum size of 10485760 bytes`,
+      message: `Attachment '${tooLarge}' exceeds maximum size of 104857600 bytes`,
     });
     expect(await toolError(send(Array.from({ length: 11 }, () => ok)))).toEqual({
       code: invalid,

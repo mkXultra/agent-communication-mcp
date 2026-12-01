@@ -355,8 +355,8 @@ describe('tool outputs in cloud mode', () => {
     );
     await client.call('enter_room', { agentName: 'alice', roomName: 'validation' });
     expect(await client.call('send_message', { roomName: 'validation', message: 'now it can' })).toMatchObject({ success: true });
-    // wait_for_messages has no tool schema: the timeout is checked like MessageValidator does (1 s .. 300 s, or 0).
-    await expect(client.call('wait_for_messages', { roomName: 'validation', timeout: 500 })).rejects.toThrow(
+    // wait_for_messages has no tool schema: the timeout is checked like MessageValidator does (1 s .. 7200 s, or 0).
+    await expect(client.call('wait_for_messages', { roomName: 'validation', timeout: 7201 })).rejects.toThrow(
       /Validation failed for field 'timeout'/,
     );
     // mentionsOnly is parsed by the tool handler, like the arguments of the other tools (invalid params).

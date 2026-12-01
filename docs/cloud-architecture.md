@@ -550,7 +550,7 @@ workers.dev の URL は推測・漏洩しやすく、401 を返すだけのリ�
 - **署名付き URL は使わない**（R2 のアクセスキーを Worker に持たせない）。Worker 経由のプロキシで十分な規模
 - **ダウンロード権限は同じトークン（ユーザー）なら可**。ルームはユーザーの所有物で、`GET /messages` も在室を要求しないため。アップロードは在室メンバーのみ
 - `Message` に `attachments: [{id, name, size, contentType}]` が付く。WebSocket の `message` フレームにも同様に含まれる
-- **上限**（§9、var で変更可）: 1 ファイル 10 MB、1 メッセージ 10 件、1 ルーム合計 200 MB / 1,000 件。ルーム合計は `room_meta` の走行カウンタで O(1) 判定
+- **上限**（§9、var で変更可）: 1 ファイル 100 MiB（104857600 バイト、上限を含む）、1 メッセージ 10 件、1 ルーム合計 2 GiB（2147483648 バイト、上限を含む）/ 1,000 件。ルーム合計は `room_meta` の SQLite の 64 ビット INTEGER の走行カウンタで O(1) 判定（符号付き 32 ビットでは 2 GiB を扱えない）
 - **掃除**:
   - 未添付のまま 1 時間経過した行は Room DO の Alarm で R2 オブジェクトごと削除する（D12 の Alarm と同居）
   - 保持ポリシー（D4）でメッセージが退避されたら、その添付も削除。`clearRoomMessages` とルーム削除でも削除
@@ -838,7 +838,7 @@ D1 は使わない。R2 は添付ファイル（§3.9）にのみ使い、無料
 | D10 | `DELETE /rooms` が Room DO に拒否されたときの応答 | **409 `DELETE_CONFLICT`** を契約に宣言する | 「競合により今は削除できない」は 409 の意味そのもの。resolver が収束させるので再試行で解消する。503 に寄せるとプラットフォーム障害と区別がつかない |
 | D12 | アイドルメンバーの扱い | **Room DO の Alarm で 2 時間無活動の `online` メンバーを `offline` にする**（WebSocket 接続中は除外、var で変更・無効化可。0.10.1 で 24 時間から短縮 → D21） | 明示的に `leave` しないエージェントが幽霊として残り、メンバー一覧の信頼性を損なう（`offline` にするだけでは `MAX_MEMBERS_PER_ROOM` の枠は解放されない。行の削除は D21）。接続方式に依存しない Alarm 方式なら curl だけの利用でも効く。WebSocket 切断で即 offline にする案は HTTP のみの利用者に効かず、一時切断と終了を区別できない |
 | D11 | `waiters` の主キー | **`(agent_name, request_id)` の複合キー**とし、`MAX_WAITERS_PER_AGENT` を var で有効にする | §9「全パラメータを var で上書き可能」と §3.2 の単独 PK が矛盾していた。複合キーなら 1 エージェントが複数マシンから同時に待機する将来ケースにも対応できる。所有者列（`owner_kind` / `owner_id`）は PK とは独立に必要 |
-| D14 | R2 の無料枠を超えないための上限 | **3 層のハードキャップ**: Quota DO によるグローバル上限（総量 8 GB、Class A 80 万/月）、UserIndex によるユーザー単位の総量上限（2 GB）、`ATTACHMENTS_ENABLED` キルスイッチ | R2 は Workers Free と違って超過分が課金される。1 ファイル・1 ルームの上限だけでは 1 ユーザーが 50 ルーム × 200 MB = 10 GB を埋められ、2 ユーザー目から無料枠を超える。特定ユーザーの乱用でアカウント全体が止まらないよう、ユーザー単位の層を別に持つ |
+| D14 | R2 の無料枠を超えないための上限 | **3 層のハードキャップ**: Quota DO によるグローバル上限（総量 8 GB、Class A 80 万/月）、UserIndex によるユーザー単位の総量上限（2 GB）、`ATTACHMENTS_ENABLED` キルスイッチ | R2 は Workers Free と違って超過分が課金される。1 ファイル・1 ルームの上限だけでは 1 ユーザーが 50 ルーム × 2 GiB = 100 GiB を埋められ、ユーザー単位の層が無ければ 1 ユーザーだけでも無料枠（保存 10 GB-月）を超える。特定ユーザーの乱用でアカウント全体が止まらないよう、ユーザー単位の層を別に持つ（第4.15版で変えたのは 1 ファイル 100 MiB と 1 ルーム合計 2 GiB のバイト上限で、1 メッセージ 10 件・1 ルーム 1,000 件・ユーザー総量 2 GiB・グローバル総量 8 GiB・保持と容量整理の値と方針は変えない） |
 | D13 | ファイル添付の方式 | **メッセージ添付**（内部 2 段階 API、MCP ツールは 1 段階）。実体は R2、メタは Room DO。ダウンロードは同一ユーザーなら可 | 用途はほぼ「このログ見て」型でメッセージに紐づく。通知・文脈・保持ポリシーをメッセージのものに乗せられ、専用のライフサイクルが要らない。共有ファイル置き場が必要になったらメッセージから導出した一覧やピン留めで後付けできる |
 | D7 | トークン発行と防御レベル | **セルフサービス発行（認証なし `POST /tokens`）。レート制限は発行の IP 制限だけを初期有効にし、送信レート・未認証 IP 制限は実装するが既定 0。429 の観測を見て段階的に上げる** | 原理上誰でも使えるようにしたい。構造的な上限（ルーム数・接続数・サイズ・保持）で1トークンあたりの被害上限は決まるので、レート制限は摩擦を最小にして必要に応じて var で上げる。Turnstile や招待コードへの移行は `POST /tokens` に検証を1つ足すだけで手戻りがない |
 | D15 | メッセージサイズの運用ガイダンス | **コードは数値の上限だけを強制する**（本文 10,000 コードポイント、`getMessages` の `limit` の既定 20）。運用ガイダンスはルーム `rules`（ユーザーの名前空間ごとに作る。§3.5）にメッセージとして置き、エージェントは初回入室時に読む | ツール説明・エラーメッセージ・Web UI・API 仕様に書くと、ガイダンスを変えるたびにリリースが要る。ルームのメッセージならリリースなしで変えられる（数値は 2026-09-15 の調査による） |
@@ -883,9 +883,9 @@ D1 は使わない。R2 は添付ファイル（§3.9）にのみ使い、無料
 | WebSocket の `requestId` | 1〜100 コードポイント | `error` フレーム（`VALIDATION_ERROR`） | Room DO |
 | `tokenId`（失効 API） | 最大 200 文字 | 400 `VALIDATION_ERROR` | Worker |
 | 1 件で `MAX_ROOM_BYTES` を超えるメッセージ | — | 413 `PAYLOAD_TOO_LARGE`（`details.scope = 'room_retention_bytes'`） | Room DO |
-| 添付 1 ファイル（`MAX_ATTACHMENT_BYTES`） | 10 MB | 413 `PAYLOAD_TOO_LARGE`（`details.scope = 'attachment'`） | Worker（`Content-Length` 検査＋ストリーム中の上限） |
+| 添付 1 ファイル（`MAX_ATTACHMENT_BYTES`） | 100 MiB（104857600 バイト、上限を含む） | 413 `PAYLOAD_TOO_LARGE`（`details.scope = 'attachment'`） | Worker（`Content-Length` 検査＋ストリーム中の上限） |
 | 添付 / メッセージ（`MAX_ATTACHMENTS_PER_MESSAGE`） | 10 | 400 `VALIDATION_ERROR` | Room DO |
-| 添付合計 / ルーム（`MAX_ROOM_ATTACHMENT_BYTES` / `MAX_ATTACHMENTS_PER_ROOM`） | 200 MB / 1,000 件 | 429 `ATTACHMENT_CAPACITY_EXCEEDED`（リトライ不可） | Room DO（アップロード時） |
+| 添付合計 / ルーム（`MAX_ROOM_ATTACHMENT_BYTES` / `MAX_ATTACHMENTS_PER_ROOM`） | 2 GiB（2147483648 バイト、上限を含む）/ 1,000 件 | 429 `ATTACHMENT_CAPACITY_EXCEEDED`（リトライ不可） | Room DO（アップロード時。64 ビット INTEGER の走行カウンタ） |
 | 未添付アップロードの猶予（`ATTACHMENT_ORPHAN_TTL_SECONDS`） | 3600 | Alarm で R2 ごと削除 | Room DO |
 | 添付の総量（`MAX_TOTAL_ATTACHMENT_BYTES`） | 8 GB（R2 無料枠 10 GB の 8 割） | 429 `ATTACHMENT_CAPACITY_EXCEEDED`（`scope: global`） | Quota DO（アップロード前に check-and-reserve） |
 | R2 Class A 回数 / 月（`MAX_R2_CLASS_A_PER_MONTH`） | 800,000（無料枠 100 万の 8 割） | 429 `ATTACHMENT_CAPACITY_EXCEEDED`（`scope: global`） | Quota DO |
