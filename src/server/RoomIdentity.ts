@@ -39,6 +39,34 @@ const WAIT_CLEANUP_GRACE_MS = 2000;
 
 type ToolResult = { content: Array<{ type: string; text: string }> };
 
+/**
+ * An event observation ended because `enter_room` admitted the same room name in a new generation: the room was
+ * deleted and created again, so its `seq` restarted. Nothing opened for the previous generation can resume; the
+ * events layer tells the client to enter the room and subscribe again with a null cursor.
+ */
+export class RoomBindingRecreatedError extends Error {
+  constructor() {
+    super('The room was recreated (deleted and created again) after this subscription started.');
+    this.name = 'RoomBindingRecreatedError';
+  }
+}
+
+/** What an event subscription binds to, as resolved by {@link RoomIdentity.observeRoom}. */
+export interface RoomObservation {
+  /** The name `enter_room` selected on this instance for the room. */
+  agentName: string;
+  /**
+   * The epoch of the join response that admitted this binding, or undefined when the server reports none (or this is
+   * not the cloud mode). It is the generation of the room name the binding belongs to, not something a later socket or
+   * another connection tells: a subscription may deliver only from this generation.
+   */
+  epoch: string | undefined;
+  /** Ends with the binding (leave, identity switch, shutdown, or a same-name re-entry into a new generation). */
+  signal: AbortSignal;
+  /** True while this instance's own leave/switch of the room is in flight, before its response has arrived. */
+  isSuspended: () => boolean;
+}
+
 /** A wait_for_messages call this instance started and can end by name. */
 interface OwnedWait {
   abort: (reason: unknown) => void;
@@ -75,6 +103,14 @@ export class RoomIdentity {
    * may no longer be usable. It is distinct from `names` so shutdown keeps owning the binding for cleanup.
    */
   private readonly suspended = new Set<string>();
+  /**
+   * roomName -> the epoch of the join response that admitted the current binding. Kept internally (tool outputs are
+   * unchanged) so a subscription can be pinned to the generation this instance entered, rather than to whichever
+   * generation the first socket happens to report.
+   */
+  private readonly joinEpochs = new Map<string, string>();
+  // One lifetime per binding, even when a later entry reuses the same name.
+  private readonly observations = new Map<string, AbortController>();
   /** Terminal after shutdown: a later continuation must not commit a binding or start owned work. */
   private closed = false;
   /** One transition per room at a time; transitions of different rooms do not wait for each other. */
@@ -90,6 +126,29 @@ export class RoomIdentity {
   /** The name enter_room selected for `roomName` on this instance, or undefined when there is none. */
   selectedName(roomName: string): string | undefined {
     return this.names.get(roomName);
+  }
+
+  /**
+   * The name this instance acts as in `roomName`, plus the lifetime of that binding, for an event subscription.
+   * It refuses a room without a successful `enter_room` here and a room this instance is currently leaving or
+   * switching. The lifetime aborts when that binding ends (leave, identity switch, shutdown, a same-name re-entry
+   * into a recreated room); a later subscription for the same room gets a fresh one. `epoch` is the generation this
+   * instance's own join admitted, so the caller can refuse a socket (or a replay page) of another generation even
+   * on its first check.
+   */
+  observeRoom(roomName: string): RoomObservation {
+    const agentName = this.resolveName(roomName);
+    let lifetime = this.observations.get(roomName);
+    if (!lifetime) {
+      lifetime = new AbortController();
+      this.observations.set(roomName, lifetime);
+    }
+    return {
+      agentName,
+      epoch: this.joinEpochs.get(roomName),
+      signal: lifetime.signal,
+      isSuspended: () => this.suspended.has(roomName),
+    };
   }
 
   /** The room x name pairs this instance currently owns, for scoping instance-local cleanup (e.g. cloud sockets). */
@@ -109,9 +168,17 @@ export class RoomIdentity {
       if (this.closed) throw new RoomIdentityClosedError();
       const current = this.names.get(validated.roomName);
       if (current === validated.agentName) {
-        // Same-name re-entry: idempotent, and the binding (and the waits) stay as they are.
+        // Same-name re-entry: idempotent, and the binding (and the waits) stay as they are, unless the entry admitted a
+        // new generation of the same room name (deleted and created again). Then the streams opened for the previous
+        // generation must not keep running: end that observation, and pin later subscriptions to the epoch just joined.
         const result = await handleEnterRoom(validated, this.rooms);
         if (this.closed) throw new RoomIdentityClosedError();
+        const previous = this.joinEpochs.get(validated.roomName);
+        this.rememberJoinEpoch(validated.roomName, validated.agentName);
+        const epoch = this.joinEpochs.get(validated.roomName);
+        if (previous !== undefined && epoch !== undefined && previous !== epoch) {
+          this.endObservation(validated.roomName, new RoomBindingRecreatedError());
+        }
         this.names.set(validated.roomName, validated.agentName);
         this.suspended.delete(validated.roomName);
         return result;
@@ -191,7 +258,7 @@ export class RoomIdentity {
           if ((await this.membership(validated.roomName, validated.agentName)) === 'online') {
             this.suspended.delete(validated.roomName);
           } else {
-            this.names.delete(validated.roomName);
+            this.clearBinding(validated.roomName);
             await this.cancelWaits(
               validated.roomName,
               validated.agentName,
@@ -205,7 +272,7 @@ export class RoomIdentity {
         throw error;
       }
       if (selected) {
-        this.names.delete(validated.roomName);
+        this.clearBinding(validated.roomName);
         await this.cancelWaits(
           validated.roomName,
           validated.agentName,
@@ -224,6 +291,9 @@ export class RoomIdentity {
     // Terminal, set before clearing or awaiting anything so a late entry continuation cannot commit afterwards.
     this.closed = true;
     this.names.clear();
+    this.joinEpochs.clear();
+    for (const lifetime of this.observations.values()) lifetime.abort();
+    this.observations.clear();
     const waits = [...this.waits.values()].flatMap((set) => [...set]);
     for (const wait of waits) wait.abort(new WaitCancelledError('the server is shutting down'));
     if (waits.length === 0) return;
@@ -264,6 +334,8 @@ export class RoomIdentity {
     const result = await handleEnterRoom(validated, this.rooms);
     if (this.closed) throw new RoomIdentityClosedError();
     this.names.set(validated.roomName, validated.agentName);
+    // The generation this successful entry admitted, for event subscriptions to pin their cursors and sockets to.
+    this.rememberJoinEpoch(validated.roomName, validated.agentName);
     // A successful explicit entry is what restores admission after a transition cleared the binding.
     this.suspended.delete(validated.roomName);
     return result;
@@ -286,7 +358,7 @@ export class RoomIdentity {
       // The leave failed. Keep the old binding (and restore admission) only if the old name is provably still
       // online; an unreadable membership is not proof, so clear it and require an explicit re-entry.
       if ((await this.membership(roomName, current)) !== 'online') {
-        this.names.delete(roomName);
+        this.clearBinding(roomName);
         await this.cancelWaits(roomName, current, new WaitCancelledError('the room identity could not be switched'));
         // The old-name leave may have taken effect server-side, so the cleared binding no longer carries the socket
         // to shutdown: release this instance's connection for the old name now.
@@ -299,7 +371,7 @@ export class RoomIdentity {
     // The old name is gone: the local selection is no longer usable, so drop it before any further await. New
     // sends/waits resolve no name (and are refused) until the replacement commits, and a wait admitted here cannot
     // escape the cancellation below.
-    this.names.delete(roomName);
+    this.clearBinding(roomName);
     await this.cancelWaits(roomName, current, new WaitCancelledError('the room identity is changing'));
     // Shutdown began while the old name's leave or its cancellation was in flight: do not start a fresh replacement
     // precheck, join, or cleanup. This check is outside the try below, so no replacement cleanup is attempted either.
@@ -318,7 +390,7 @@ export class RoomIdentity {
       // that rejected (including after its membership side effect, and while shutting down) and a join that resolved
       // after shutdown, and appends a genuine cleanup failure. An unreadable precheck claims no ownership, and a join
       // refused before starting (shutdown observed during the precheck) leaves nothing to clean up.
-      this.names.delete(roomName);
+      this.clearBinding(roomName);
       const cleanup =
         introducedByThisAttempt && joinInitiated ? await this.bestEffortLeave(roomName, agentName) : undefined;
       throw cleanup === undefined ? error : withCleanupFailure(error, cleanup);
@@ -355,6 +427,33 @@ export class RoomIdentity {
     }
   }
 
+  /**
+   * Records the epoch of the join response that admitted this binding, so an event subscription can be pinned to the
+   * generation the local entry actually reached. A server that reports no epoch leaves nothing to compare.
+   */
+  private rememberJoinEpoch(roomName: string, agentName: string): void {
+    const epoch = this.rooms.joinedRoomEpoch?.(roomName, agentName);
+    if (typeof epoch === 'string') this.joinEpochs.set(roomName, epoch);
+    else this.joinEpochs.delete(roomName);
+  }
+
+  /** Drops the local binding of `roomName` (name and joined generation); the observation lifetime is separate. */
+  private clearBinding(roomName: string): void {
+    this.names.delete(roomName);
+    this.joinEpochs.delete(roomName);
+  }
+
+  /**
+   * Ends the current observation lifetime of `roomName` with `reason`, so a subscription pinned to it can map the end
+   * onto the right terminal error. A later `observeRoom` gets a fresh lifetime.
+   */
+  private endObservation(roomName: string, reason: Error): void {
+    const lifetime = this.observations.get(roomName);
+    if (!lifetime) return;
+    this.observations.delete(roomName);
+    lifetime.abort(reason);
+  }
+
   private addWait(key: string, wait: OwnedWait): void {
     let set = this.waits.get(key);
     if (!set) {
@@ -373,6 +472,8 @@ export class RoomIdentity {
 
   /** Ends every wait this instance owns for `roomName` x `agentName`, leaving their unread messages unread. */
   private async cancelWaits(roomName: string, agentName: string, reason: WaitCancelledError): Promise<void> {
+    this.observations.get(roomName)?.abort();
+    this.observations.delete(roomName);
     const waits = [...(this.waits.get(waitKey(roomName, agentName)) ?? [])];
     for (const wait of waits) wait.abort(reason);
     if (waits.length === 0) return;

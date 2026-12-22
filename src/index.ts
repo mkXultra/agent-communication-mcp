@@ -11,27 +11,10 @@ import { version } from '../package.json';
 
 async function main() {
   try {
-    // Create MCP server with tool capabilities
-    const server = new Server({
-      name: 'agent-communication',
-      version
-    }, {
-      capabilities: {
-        tools: {}  // Enable tool support
-      }
-    });
-    
-    // Initialize and register tools
-    const dataDir = getDataDirectory();
-    const toolRegistry = new ToolRegistry(dataDir);
-    
-    await toolRegistry.registerAll(server);
-    
-    // Set up error handling
-    server.onerror = (error) => {
-      ErrorHandler.logError(error, 'MCP Server');
-    };
-    
+    const toolRegistry = new ToolRegistry(getDataDirectory());
+    const info = { name: 'agent-communication', version };
+    const onerror = (error: Error) => ErrorHandler.logError(error, 'MCP Server');
+
     // Handle graceful shutdown
     process.on('SIGINT', async () => {
       console.error('Received SIGINT, shutting down gracefully...');
@@ -55,9 +38,18 @@ async function main() {
       }
     });
     
-    // Connect to stdio transport
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
+    // SDK 2 negotiates both 2026-07-28 and legacy stdio. Keep SDK 1 for
+    // file mode and Node 18, which the new SDK does not support.
+    if (toolRegistry.cloud && Number(process.versions.node.split('.')[0]) >= 20) {
+      const { serveCloudStdio } = await import('./server/cloudStdio.js');
+      await toolRegistry.initialize();
+      serveCloudStdio(info, toolRegistry, toolRegistry.cloud.api, onerror);
+    } else {
+      const server = new Server(info, { capabilities: { tools: {} } });
+      await toolRegistry.registerAll(server);
+      server.onerror = onerror;
+      await server.connect(new StdioServerTransport());
+    }
     
     console.error('Agent Communication MCP Server started on stdio');
     

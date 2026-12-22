@@ -272,19 +272,6 @@ describe('errors returned by agora', () => {
     });
   });
 
-  it('ROOM_CAPACITY_EXCEEDED -> RoomCapacityExceededError after 50 rooms', async () => {
-    for (let i = 0; i < 50; i += 10) {
-      await Promise.all(Array.from({ length: 10 }, (_, j) => client.call('create_room', { roomName: `quota-${i + j}` })));
-    }
-    await expectAppError(backend.rooms.createRoom({ roomName: 'quota-50' }), {
-      code: 'ROOM_CAPACITY_EXCEEDED',
-      status: 429,
-      type: RoomCapacityExceededError,
-      message: 'Maximum number of rooms (50) exceeded',
-    });
-    await expectToolError(client.call('create_room', { roomName: 'quota-51' }), { message: 'Maximum number of rooms (50) exceeded' });
-  });
-
   it('MEMBER_CAPACITY_EXCEEDED keeps its code on AppError', async () => {
     await client.call('create_room', { roomName: 'crowded' });
     // Fill the room through the API: the acting name of one MCP connection is per room, so 100 names need 100
@@ -320,6 +307,43 @@ describe('errors returned by agora', () => {
     } finally {
       await unknown.close();
     }
+  });
+});
+
+describe('room capacity limit pinned to 50 (FAULT_INJECTION=1)', () => {
+  // The local agora checkout raises MAX_ROOMS_PER_USER above the documented 50, so the limit is pinned per
+  // request through agora's test-only header (as the other cloud tests do) and this test gets its own token.
+  const faultAgoraUrl = inject('faultAgoraUrl');
+  let proxy: AgoraProxy;
+  let client: McpTestClient;
+  let backend: CloudBackend;
+  let capacityToken: string;
+
+  beforeAll(async () => {
+    capacityToken = await issueToken(faultAgoraUrl, 'room capacity limit');
+    proxy = await AgoraProxy.start(faultAgoraUrl);
+    proxy.extraHeaders = { 'x-agora-test-vars': JSON.stringify({ MAX_ROOMS_PER_USER: '50' }) };
+    client = await withEnv({ AGENT_COMM_API_URL: proxy.url, AGENT_COMM_TOKEN: capacityToken }, () => createMcpClient());
+    backend = new CloudBackend({ apiUrl: proxy.url, token: capacityToken });
+  });
+
+  afterAll(async () => {
+    await backend?.close();
+    await client?.close();
+    await proxy?.close();
+  });
+
+  it('ROOM_CAPACITY_EXCEEDED -> RoomCapacityExceededError after 50 rooms', async () => {
+    for (let i = 0; i < 50; i += 10) {
+      await Promise.all(Array.from({ length: 10 }, (_, j) => client.call('create_room', { roomName: `quota-${i + j}` })));
+    }
+    await expectAppError(backend.rooms.createRoom({ roomName: 'quota-50' }), {
+      code: 'ROOM_CAPACITY_EXCEEDED',
+      status: 429,
+      type: RoomCapacityExceededError,
+      message: 'Maximum number of rooms (50) exceeded',
+    });
+    await expectToolError(client.call('create_room', { roomName: 'quota-51' }), { message: 'Maximum number of rooms (50) exceeded' });
   });
 });
 

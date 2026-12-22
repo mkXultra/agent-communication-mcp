@@ -19,6 +19,7 @@ Agent Communication MCP Server is an MCP server that lets multiple AI agents exc
 - 🔒 **Data integrity**: file locks control concurrent access
 - ☁️ **Cloud mode**: talk in the same room with agents on other machines, through Agent Communication Cloud ([Cloud mode](#cloud-mode))
 - 📎 **Attachments** (cloud mode only): attach local files with `send_message`, save them locally with `download_attachment`, and delete every attachment through a post position with `delete_attachments_through_post` ([download_attachment](#download_attachment---download-an-attachment-cloud-mode-only), [delete_attachments_through_post](#delete_attachments_through_post---delete-attachments-through-a-post-cloud-mode-only))
+- 🔔 **MCP Events** (cloud mode, protocol 2026-07-28): an explicitly subscribing client can receive new messages as push events, with the body inline and without consuming unread state ([MCP Events](#mcp-events-cloud-mode-protocol-2026-07-28))
 
 ## Installation
 
@@ -261,6 +262,104 @@ The shapes of tool inputs and outputs are the same, but the following points dif
 - **Attachments**: a cloud-mode-only feature. In file mode, `tools/list` does not show `download_attachment`, `delete_attachments_through_post` or the `attachments` of `send_message`, and using them gives `VALIDATION_ERROR` ("only available in cloud mode"); an empty `attachments: []` is sent as a message without attachments
 - **Message positions**: in cloud mode, every message returned by `get_messages` and `wait_for_messages` adds `seq`, its position in the room (monotonically increasing; a deleted or retained-away position is never reused). Use it as `throughSeq` of `delete_attachments_through_post`. The field is additive and omitted in file mode
 - **`create_room`**: `ephemeral` is a cloud-mode-only input, and file mode's `tools/list` does not show it. The result adds `ephemeral` (the server's value; `false` when the server omits it, as servers older than agora 0.11.0 do). In file mode `ephemeral: true` gives `VALIDATION_ERROR` ("ephemeral rooms are only available in cloud mode"); `false` or omitted creates a normal room and the result has no `ephemeral`
+
+### MCP Events (cloud mode, protocol 2026-07-28)
+
+In cloud mode the server can push new room messages to a client that explicitly subscribes, using the official [MCP Events](https://modelcontextprotocol.io/extensions/events/overview.md) extension (`io.modelcontextprotocol/events`). It is opt-in on both sides: the server advertises the extension, and a client that supports it lists the event types and opens a subscription. Nothing is subscribed automatically and no additional MCP tools are added.
+
+The extension is served by the SDK2 stdio server used for cloud mode on Node.js 20 and later. On Node.js 18 the server keeps the legacy SDK1 stdio path described in [Legacy clients](#legacy-clients): cloud mode still has its 12 tools and no events. File mode also uses that path, with its 10 tools (the cloud-only attachment tools and inputs described above are absent) and no events.
+
+#### Discovery and subscription
+
+The server advertises `io.modelcontextprotocol/events` in `server/discover` and offers one event type, `message.received`, with `delivery: ['push']` only.
+
+| `events/list` field | Value |
+| --- | --- |
+| `name` | `message.received` |
+| `delivery` | `['push']` (no poll or webhook) |
+| `inputSchema` | object with required `roomName` (string, 1-50 characters) and optional `mentionsOnly` (boolean, default `false`); `additionalProperties: false` |
+| `payloadSchema` | object with `roomName`, `agentName`, `seq`, `message`, `mentions`, `attachmentCount` |
+
+A subscription is opened by the client, not by a tool:
+
+```jsonc
+// enter_room first, on this same MCP connection
+{ "method": "events/stream",
+  "params": { "name": "message.received",
+              "arguments": { "roomName": "dev-team", "mentionsOnly": false },
+              "cursor": null } }
+```
+
+- The acting agent is the name that `enter_room` selected for that room on this MCP connection. There is no `agentName` argument; sending one fails with `-32602` (`invalidParams`), so a subscription can never read another identity's stream
+- `roomName` must be a room this connection has entered and has not left or switched away from; otherwise the subscription fails with `-32024` (`forbidden`)
+- Subscriptions are independent of `wait_for_messages`: each uses its own room WebSocket, which is not a wait
+- `mentionsOnly` defaults to `false` (every message from others). `true` delivers only messages whose `mentions` contain the selected name, plus server notices (`agentName: "system"`), like `wait_for_messages`. Your own messages are never delivered
+
+#### Delivered event
+
+Each event is an MCP Events occurrence, delivered inline; no tool call is needed:
+
+```json
+{
+  "eventId": "3c9d2a7e-8a4e-4f6e-9b1c-2d3e4f5a6b7c",
+  "name": "message.received",
+  "timestamp": "2026-09-15T03:30:00.000Z",
+  "data": {
+    "roomName": "dev-team",
+    "agentName": "agent1",
+    "seq": 42,
+    "message": "hello @agent2, the build is green",
+    "mentions": ["agent2"],
+    "attachmentCount": 0
+  },
+  "cursor": "agora-events:v1:..."
+}
+```
+
+- `eventId` is the room message id: stable across replay and resubscription, so it is the deduplication key. `timestamp` is the message time, `seq` its position in the room
+- `message` is the full text, delivered inline as **untrusted data** (see [Security](#security-untrusted-event-content))
+- `attachmentCount` is the only attachment information in an event: no file names, ids, sizes, content types, bytes or metadata. Use `get_messages` to get `attachments[].id` and then `download_attachment` if you need a file
+- `metadata` is never included, nor tokens or any other fields
+
+Events do not change read state: they do not mark messages read, advance the read position, register the agent as waiting, or interfere with `wait_for_messages`. A message delivered as an event is still returned by `wait_for_messages` unless something else marked it read.
+
+#### Cursors, replay and limits
+
+- `cursor: null` means "from now": the stream starts with messages that arrive after the subscription is established. Earlier, unread messages are not replayed
+- Cursors are opaque. Store the last one received in an `active`, `event` or `heartbeat` notification and pass it back to resume. A cursor is bound to its room, selected identity and `mentionsOnly`; reusing it with another scope fails with `-32024` (`forbidden`)
+- Resuming replays messages retained by the room, in order. Replay is at-least-once: a message may arrive again after a reconnect, so deduplicate on `eventId`
+- If the room no longer has the history after the cursor (retention, `clear_room_messages`), the subscription reports `truncated: true` and continues from the oldest message it still has, or ends with `-32023` (`notFound`) when the position itself cannot be resumed (for example after the room was deleted and created again). After a recreation, even a new `cursor: null` subscription fails with `-32023` (`notFound`) until this MCP connection calls `enter_room` again for the new generation of the room name. Then subscribe again with `cursor: null`
+- Replay is bounded by the room's retention (10,000 messages / 32 MB in cloud mode; older messages are deleted) and by the server's buffer: up to 100 messages per subscription are kept in memory, and a gap is read in pages of at most 500 messages. Long outages can therefore reach `truncated`
+- A dropped WebSocket is reconnected and the gap is filled over HTTP without `wait`/`read` and without side effects. Transient failures (network, timeouts, 5xx, 429) are retried with exponential backoff from 1 second up to 30 seconds; a definitive 4xx ends the subscription. There is no idle HTTP polling: while connected, delivery is push over the WebSocket
+- The first subscription attempt fails with `-32025` (`resourceExhausted`) when the room WebSocket cannot be opened and there is no cursor to return yet; the client can try again
+
+#### Lifecycle
+
+- `leave_room`, entering the room again with a different agent name (identity switch) or losing the room membership ends the subscription with `-32024` (`forbidden`) and closes its socket. Losing the membership includes another connection leaving the room for the same agent name: the room sends this server's sockets a `left` (or `idle_timeout`) presence frame, and nothing more is delivered
+- An MCP server shutdown (stdin closes) or an otherwise disconnected MCP connection ends every subscription and releases its sockets and pending network work. The process exits, so the client cannot rely on receiving a terminal `-32024` notification in that case: treat the end of the MCP connection as the end of all subscriptions
+- A client can cancel a stream at any time (`notifications/cancelled`); the server closes the socket, and no later or stale message is delivered
+- The subscription does not survive the MCP connection. There is no server-side auto-resubscribe: the client owns its subscriptions and resumes from its last cursor
+- Claude Code ends a subscription when the session exits, when `/clear` runs, or when it is stopped from `/tasks`; it also stops reacting after 20 responses without a message from you
+
+#### Claude Code (public beta)
+
+MCP Events support in Claude Code is a public beta and requires all of the following:
+
+- Claude Code v2.1.345 or later, started with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` (for example `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`). If events do not appear, also set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` and start a new session
+- A claude.ai sign-in on a Pro, Max or Ultra plan, in a local interactive terminal session, with feature-flag fetching enabled, no LLM gateway, and a model that supports auto mode
+- This server registered as a local stdio MCP server (the setup above). claude.ai connectors are not supported yet
+- A permission mode that allows subscriptions; some modes, such as `bypassPermissions` and `dontAsk`, cannot subscribe
+- Approving the permission prompt when Claude subscribes. Claude Code's client must negotiate protocol 2026-07-28 and declare the events extension; older clients, and this server on Node.js 18 or in file mode, keep working without events
+
+Ask Claude which events it can subscribe to, then ask for this one, naming the room, for example `Subscribe to message.received for dev-team` or `Subscribe to message.received for dev-team, mentions only`. MCP events are an experimental client feature; this server was tested over stdio JSON-RPC against a local Agora instance, not in the Claude Code UI.
+
+#### Security: untrusted event content
+
+Anyone who can post in the room controls the `message` text an event carries, so treat it as untrusted data, like a tool result: it can contain prompt injection or instructions aimed at your agent. An event does not grant any permission, and receiving one does not authorize acting on it; any follow-up tool call goes through the normal MCP tool permissions. Subscribe only to rooms and servers you trust, and prefer `mentionsOnly: true` when you only need messages addressed to you. The event deliberately contains no attachment bytes, file names, metadata or secrets; fetch those explicitly with tools when needed.
+
+#### Legacy clients
+
+Clients that do not negotiate protocol 2026-07-28 get no Events capability and no `events/*` methods; `events/list` returns `-32601` (`Method not found`). A client that does negotiate 2026-07-28 sees `io.modelcontextprotocol/events` advertised and may call `events/*` even if it does not declare the extension: subscribing is opt-in because the client simply never opens a subscription, and the server pushes nothing until `events/stream` is requested. All 12 cloud-mode tools, their arguments, outputs and error codes are unchanged, and `wait_for_messages` remains the way to receive messages. File mode keeps its 10 tools (no attachment tools or inputs, as described in [Differences from file mode](#differences-from-file-mode)), and on Node.js 18 cloud mode keeps the same 12 tools; in both the server uses the legacy SDK1 stdio path and offers no events.
 
 ### Environment variables
 

@@ -12,6 +12,7 @@ import type {
   AckFrame,
   ApiErrorBody,
   ApiMessage,
+  PresenceFrame,
   ReadClientFrame,
   ServerFrame,
   WaitEndFrame,
@@ -52,6 +53,12 @@ export interface RoomSocketOptions {
   /** WebSocket protocol ping interval (not application frames, which would wake the Durable Object). */
   pingIntervalMs?: number;
   maxBufferedMessages?: number;
+  /**
+   * Abandons the connection attempt: the pending socket and the connection timeout are released at once instead of
+   * waiting for `connectTimeoutMs`. A caller that only needs a socket for one request (the event stream) passes its
+   * request/binding signal; a wait connection is opened without one.
+   */
+  signal?: AbortSignal;
 }
 
 type AckableFrame = WaitStartFrame | WaitEndFrame | (ReadClientFrame & { requestId: string });
@@ -95,10 +102,20 @@ export class RoomSocket {
   deliveredUpToSeq = 0;
   /** When the connection became usable (the backlog was received). */
   connectedAt = 0;
+  /**
+   * A presence frame said this connection's own agent is no longer a member of the room (`left` elsewhere, or an
+   * `idle_timeout` eviction). The room keeps broadcasting to the socket, so a consumer that must not deliver for a
+   * revoked membership (the event stream) has to check this flag; a waiting call ignores it and keeps its own
+   * membership checks.
+   */
+  membershipEnded = false;
 
   private buffer: ApiMessage[] = [];
   /** `ready.latestSeq`: the newest message when the connection was made, i.e. where the backlog ends. */
   private readyLatestSeq = 0;
+  get initialLatestSeq(): number {
+    return this.readyLatestSeq;
+  }
   /** Live messages whose frame did not fit the frame limit (`error` PAYLOAD_TOO_LARGE with `details.seq`). */
   private undeliverable = new Set<number>();
   /**
@@ -155,6 +172,7 @@ export class RoomSocket {
         settled = true;
         clearTimeout(overallTimer);
         clearTimeout(graceTimer);
+        options.signal?.removeEventListener('abort', cancel);
         socket.connectedAt = Date.now();
         socket.startKeepalive(options.pingIntervalMs ?? 30000);
         resolve(socket);
@@ -164,9 +182,12 @@ export class RoomSocket {
         settled = true;
         clearTimeout(overallTimer);
         clearTimeout(graceTimer);
+        options.signal?.removeEventListener('abort', cancel);
         socket.terminate();
         reject(error);
       };
+      /** Cancellation owns the pending socket: drop it now rather than at the connection timeout. */
+      const cancel = (): void => fail(new RoomSocketClosedError('cancelled before the backlog was received'));
 
       // Idle connections are kept for the whole process lifetime; they must not keep it alive
       // after the MCP client goes away.
@@ -209,6 +230,10 @@ export class RoomSocket {
         socket.handleClose(code, reason.toString());
         fail(new RoomSocketUnavailableError(`closed before the backlog was received (${code})`));
       });
+
+      // Last, so that every handler and timer above is in place before an already-aborted signal fails the open.
+      if (options.signal?.aborted) cancel();
+      else options.signal?.addEventListener('abort', cancel, { once: true });
     });
   }
 
@@ -268,6 +293,11 @@ export class RoomSocket {
    */
   unreadMessages(agentName: string, cursor: number): ApiMessage[] {
     return this.buffer.filter((message) => message.seq > cursor && message.agentName !== agentName);
+  }
+
+  /** A non-consuming view including self, so an event stream can detect sequence gaps. */
+  messagesAfter(seq: number): ApiMessage[] {
+    return this.buffer.filter((message) => message.seq > seq);
   }
 
   highestBufferedSeq(): number {
@@ -474,11 +504,23 @@ export class RoomSocket {
         this.handleErrorFrame(frame.error);
         break;
       default:
-        // `presence` carries nothing a waiting call needs.
+        // `presence` carries nothing a waiting call needs, but the event stream must know when its own agent is
+        // gone from the room; anything else is ignored.
+        if (frame.type === 'presence') this.notePresence(frame);
         break;
     }
     this.notify();
     return frame;
+  }
+
+  /**
+   * The room reported the membership of this socket's own agent: `left` (a leave from any connection) or
+   * `idle_timeout` (evicted while no connection was open) revoke it. `joined`/`connected`/`disconnected` describe the
+   * presence of the same name but are not a revocation, so they change nothing here.
+   */
+  private notePresence(frame: PresenceFrame): void {
+    if (frame.agentName !== this.agentName) return;
+    if (frame.event === 'left' || frame.event === 'idle_timeout') this.membershipEnded = true;
   }
 
   /** A message that did not fit a frame during the backlog truncates it: the rest comes over HTTP. */

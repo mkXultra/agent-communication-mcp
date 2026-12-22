@@ -22,6 +22,7 @@ class StdioServer {
   readonly stdoutLines: string[] = [];
   private stdout = '';
   private nextId = 1;
+  private meta?: Record<string, unknown>;
   private readonly pending = new Map<number, (message: any) => void>();
   private readonly exited: Promise<number | null>;
 
@@ -53,7 +54,7 @@ class StdioServer {
     this.exited = new Promise((resolve) => process.once('exit', (code) => resolve(code)));
   }
 
-  static async start(env: Record<string, string | undefined>): Promise<StdioServer> {
+  static async start(env: Record<string, string | undefined>, modern = false): Promise<StdioServer> {
     const child = spawn(TSX, ['src/index.ts'], {
       cwd: REPO_ROOT,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -61,6 +62,14 @@ class StdioServer {
     });
     const server = new StdioServer(child);
     await waitUntil(() => server.stderr.includes('Agent Communication MCP Server started on stdio'), 20000, 'server start');
+    if (modern) {
+      server.meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'cloud-stdio-test', version: '1.0.0' },
+        'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } },
+      };
+      return server;
+    }
     await server.request('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
@@ -71,6 +80,7 @@ class StdioServer {
   }
 
   request(method: string, params: Record<string, unknown> = {}): Promise<any> {
+    if (this.meta) params = { ...params, _meta: this.meta };
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 20000);
@@ -80,6 +90,23 @@ class StdioServer {
       });
       this.process.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
+  }
+
+  stream(args: Record<string, unknown>, cursor: string | null = null): number {
+    const id = this.nextId++;
+    const params = { _meta: this.meta, name: 'message.received', arguments: args, cursor };
+    this.process.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'events/stream', id, params }) + '\n');
+    return id;
+  }
+
+  cancel(requestId: number): void {
+    const params = { requestId, _meta: this.meta };
+    this.process.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params }) + '\n');
+  }
+
+  notifications(kind: string) {
+    return this.stdoutLines.map(line => JSON.parse(line))
+      .filter(m => m.method === 'notifications/events/' + kind).map(m => m.params);
   }
 
   notify(method: string): void {
@@ -111,8 +138,8 @@ describe('stdio MCP server in cloud mode', () => {
   const api = new CloudApiClient({ apiUrl: agoraUrl, token });
   const cloudEnv = { AGENT_COMM_API_URL: agoraUrl, AGENT_COMM_TOKEN: token, AGENT_COMM_DATA_DIR: undefined };
 
-  async function start(env: Record<string, string | undefined> = cloudEnv): Promise<StdioServer> {
-    const server = await StdioServer.start(env);
+  async function start(env: Record<string, string | undefined> = cloudEnv, modern = false): Promise<StdioServer> {
+    const server = await StdioServer.start(env, modern);
     started.push(server);
     return server;
   }
@@ -122,6 +149,52 @@ describe('stdio MCP server in cloud mode', () => {
       if (server.process.exitCode === null) server.process.kill('SIGKILL');
     }
   });
+
+  it('offers MCP Events on 2026-07-28, filters, cancels and resumes without consuming waits', async () => {
+    const alice = await start(cloudEnv, true);
+    const bob = await start();
+    const roomName = 'stdio-events';
+    const args = { roomName, mentionsOnly: true };
+    const member = async () => (await api.listMembers(roomName)).members.find(m => m.agentName === 'alice')!;
+    const discover = await alice.request('server/discover');
+    expect(discover.result.capabilities.extensions).toHaveProperty(['io.modelcontextprotocol/events']);
+    expect((await alice.request('events/list')).result.events).toMatchObject([
+      { name: 'message.received', delivery: ['push'], inputSchema: { required: ['roomName'] } },
+    ]);
+    const subscribe = (args: Record<string, unknown>) =>
+      alice.request('events/stream', { name: 'message.received', arguments: args, cursor: null });
+    expect((await subscribe(args)).error.message).toContain('enter_room');
+    await alice.tool('create_room', { roomName });
+    await alice.tool('enter_room', { agentName: 'alice', roomName });
+    await bob.tool('enter_room', { agentName: 'bob', roomName });
+    expect((await subscribe({ ...args, agentName: 'bob' })).error).toBeDefined();
+    await bob.tool('send_message', { roomName, message: 'old @alice' });
+    const stream = alice.stream(args);
+    await waitUntil(() => alice.notifications('active').length === 1, 5000, 'stream active');
+    expect(await member()).toMatchObject({ connected: true, waiting: false });
+    await alice.tool('send_message', { roomName, message: 'self @alice' });
+    const readSeq = (await member()).lastReadSeq;
+    await bob.tool('send_message', { roomName, message: 'not a mention' });
+    const sent = await bob.tool('send_message', { roomName, message: 'hello @alice' });
+    await waitUntil(() => alice.notifications('event').length > 0, 5000, 'message event');
+    expect(alice.notifications('event')).toMatchObject([{
+      eventId: sent.messageId, name: 'message.received', cursor: expect.any(String),
+      data: { agentName: 'bob', roomName, message: 'hello @alice', mentions: ['alice'], attachmentCount: 0 },
+    }]);
+    expect((await member()).lastReadSeq).toBe(readSeq);
+    alice.cancel(stream);
+    await waitUntil(async () => !(await member()).connected, 5000, 'event socket closed');
+    const missed = await bob.tool('send_message', { roomName, message: 'resume @alice' });
+    alice.stream(args, alice.notifications('event')[0].cursor);
+    await waitUntil(() => alice.notifications('event').length === 2, 5000, 'replay');
+    expect(alice.notifications('event')[1].eventId).toBe(missed.messageId);
+    const waited = await alice.tool('wait_for_messages', { roomName, timeout: 2 });
+    expect(waited.messages.map((m: { id: string }) => m.id)).toContain(sent.messageId);
+    await alice.tool('enter_room', { roomName, agentName: 'carol' });
+    await waitUntil(() => alice.notifications('terminated').length === 1, 5000, 'binding changed');
+    expect(await alice.closeStdin()).toBe(0);
+    expect(await bob.closeStdin()).toBe(0);
+  }, 60000);
 
   it('serves all tools over JSON-RPC and releases a wait with a message sent by another process', async () => {
     const alice = await start();

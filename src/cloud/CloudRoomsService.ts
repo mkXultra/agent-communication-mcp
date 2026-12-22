@@ -21,7 +21,19 @@ export interface CloudRoomUser {
   profile?: AgentProfile;
 }
 
+/** Key of a room x agent pair in the join-epoch map (a validated name cannot contain the separator). */
+function joinKey(roomName: string, agentName: string): string {
+  return `${roomName}\u0000${agentName}`;
+}
+
 export class CloudRoomsService {
+  /**
+   * room x agent -> the epoch of the join response that admitted it in this process. Kept internally (it is not part
+   * of a tool result) so room-scoped work can tell which generation of a room name it was admitted in: agora restarts
+   * `seq` at 1 when a room is deleted and created again, so a name alone does not identify a generation.
+   */
+  private readonly joinEpochs = new Map<string, string>();
+
   constructor(
     private readonly api: CloudApiClient,
     private readonly waits: CloudWaitService,
@@ -81,7 +93,19 @@ export class CloudRoomsService {
     const result = await this.api.joinRoom(roomName, agentName, profile);
     // The read position before this agent sends anything, with the epoch of the room it belongs to (the same response).
     this.waits.noteJoined(roomName, agentName, result.lastReadSeq, result.alreadyMember, result.epoch);
+    // Only a join this process made tells which generation the caller is admitted in; an older server may not report
+    // one, and then nothing is kept.
+    if (typeof result.epoch === 'string') this.joinEpochs.set(joinKey(roomName, agentName), result.epoch);
     return { success: result.success };
+  }
+
+  /**
+   * The epoch of the most recent successful join of `roomName` x `agentName` in this process, or undefined when this
+   * process did not join that pair or the server did not report an epoch. Never another connection's join: the value
+   * is written only by {@link enterRoom} above.
+   */
+  joinedEpoch(roomName: string, agentName: string): string | undefined {
+    return this.joinEpochs.get(joinKey(roomName, agentName));
   }
 
   /** leave_room: POST /rooms/{roomName}/leave. The member stays listed as offline. */

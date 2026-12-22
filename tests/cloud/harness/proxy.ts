@@ -119,6 +119,19 @@ export class AgoraProxy {
     return this.requests.filter((r) => r.method === method && r.path.startsWith(pathPrefix)).length;
   }
 
+  /**
+   * Sockets the proxy is holding without answering: `hang` WebSocket upgrades and requests parked by
+   * {@link holdRequests}. A client that releases its side promptly makes this drop without waiting for a timeout.
+   */
+  heldSocketCount(): number {
+    return this.heldSockets.size;
+  }
+
+  /** Proxied WebSocket tunnels that are still passing bytes (frozen ones included). */
+  webSocketTunnelCount(): number {
+    return this.tunnels.size;
+  }
+
   async close(): Promise<void> {
     this.destroyWebSockets();
     for (const socket of this.heldSockets) socket.destroy();
@@ -140,9 +153,17 @@ export class AgoraProxy {
     const record = { method: req.method ?? 'GET', path: req.url ?? '/' };
     this.requests.push(record);
     if (this.hold?.(record)) {
-      // Leave the client waiting; the socket is destroyed by reset() or when the proxy closes.
+      // Leave the client waiting; the socket is destroyed by reset() or when the proxy closes. A client that gives
+      // up ends its side (`end`); destroy this side too, so the release is observable and `close()` has nothing left
+      // to wait for.
       this.heldSockets.add(req.socket);
+      const release = (): void => {
+        this.heldSockets.delete(req.socket);
+        req.socket.destroy();
+      };
+      req.socket.once('end', release);
       req.socket.once('close', () => this.heldSockets.delete(req.socket));
+      req.socket.on('error', () => undefined);
       req.resume();
       return;
     }
@@ -193,8 +214,18 @@ export class AgoraProxy {
     }
     if (this.webSocketPolicy === 'hang') {
       this.heldSockets.add(client);
+      // An unanswered upgrade that the client gives up on ends its side (`end`); Node keeps this side writable then,
+      // so `close` alone arrives only once this side is destroyed too. Release on `end` makes the cancellation
+      // observable at once (and leaves `close()` nothing to wait for).
+      const release = (): void => {
+        this.heldSockets.delete(client);
+        client.destroy();
+      };
+      client.once('end', release);
       client.once('close', () => this.heldSockets.delete(client));
       client.on('error', () => undefined);
+      // Read and discard, so the held socket reports that release.
+      client.resume();
       return;
     }
 
@@ -235,6 +266,9 @@ export class AgoraProxy {
     });
     const cleanup = (): void => this.destroyTunnel(tunnel);
     client.on('close', cleanup);
+    // A peer that ends its side of an upgraded connection (a client that terminated a frozen socket) may leave this
+    // side writable, so `close` never arrives on its own: drop the tunnel on `end` too.
+    client.on('end', cleanup);
     upstream.on('close', cleanup);
     client.on('error', cleanup);
     upstream.on('error', cleanup);

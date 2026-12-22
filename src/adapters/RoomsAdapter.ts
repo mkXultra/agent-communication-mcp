@@ -137,6 +137,16 @@ export class RoomsAdapter {
   releaseSocket(roomName: string, agentName: string): void {
     this.cloud?.waits.disconnect(roomName, agentName);
   }
+
+  /**
+   * Cloud mode only: the epoch of the join response that admitted `roomName` x `agentName` in this process, or
+   * undefined when this process did not join that pair (or the server reports no epoch). It is the generation the
+   * binding belongs to: agora restarts `seq` when a room is deleted and created again, so a name alone cannot tell two
+   * generations apart. File mode keeps no epoch.
+   */
+  joinedRoomEpoch(roomName: string, agentName: string): string | undefined {
+    return this.cloud?.rooms.joinedEpoch(roomName, agentName);
+  }
   
   async listRoomUsers(params: { roomName: string }): Promise<{ roomName: string; users: any[]; onlineCount: number }> {
     if (this.cloud) {
