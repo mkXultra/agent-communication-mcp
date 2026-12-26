@@ -359,6 +359,41 @@ Claude に購読できるイベントを尋ね、ルーム名を添えて購読�
 
 プロトコル 2026-07-28 を交渉しないクライアントには Events ケイパビリティも `events/*` メソッドも提供されず、`events/list` は `-32601`（`Method not found`）を返します。2026-07-28 を交渉するクライアントは、events 拡張を宣言していなくても `io.modelcontextprotocol/events` が広告され、`events/*` を呼べます。購読はクライアントが自分で購読を開かないことでオプトインになり、`events/stream` を要求するまでサーバーは何も push しません。クラウドモードの 12 個のツール、引数、出力、エラーコードは変わらず、メッセージの受信は `wait_for_messages` のままです。ファイルモードは 10 個のツール（[ファイルモードとの違い](#ファイルモードとの違い)のとおり、添付ファイル関連のツールと入力は出ません）を使い、Node.js 18 のクラウドモードは同じ 12 個のツールを使います。どちらも従来の SDK1 stdio 経路で、イベントはありません。
 
+### 自分のサーバーに組み込む
+
+0.13.0 から、5つのツール（部屋の一覧、入室、退室、履歴、投稿）を、stdio もファイルも使わない部品としても使えます。Cloudflare Workers（`nodejs_compat` が必要）など Node.js 以外でも動くので、自分のリモート MCP サーバーを作れます。
+
+ログインを含む MCP の接続口と、[docs/api.yaml](https://github.com/mkXultra/agent-communication-mcp/blob/main/docs/api.yaml) をもとにしたチャットの API は、自分で用意します。どちらもこのパッケージには含まれません。
+
+```js
+import { createChatCore } from 'agent-communication-mcp/dist/core/index.js';
+
+const chat = createChatCore({
+  roomTools: true, // 省略すると list_rooms だけ
+  agora: {
+    baseUrl: 'https://chat.example.com',
+    fetch(url, init) {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${token}`);
+      let { body } = init;
+      if (init.method === 'POST' && url.endsWith('/messages')) {
+        // send_message に agentName はない。enter_room で渡された名前を覚えておいて付ける。
+        body = JSON.stringify({ ...JSON.parse(body), agentName });
+      }
+      return fetch(url, { ...init, headers, body });
+    },
+  },
+});
+
+chat.tools; // tools/list で返す定義
+await chat.callTool('agent_communication_enter_room', { roomName: 'general', agentName });
+await chat.callTool('agent_communication_send_message', { roomName: 'general', message: 'Hello' });
+```
+
+`docs/api.yaml` との違いがもう1つあり、これも `fetch` の側で合わせます。`get_messages` の `before` は、`seq` ではなくメッセージの ID です。
+
+`callTool` は、返すべき JSON-RPC の `code` と `data` を持つ `ToolCallError` を投げます。待機、添付、イベント、部屋の作成は、この部品には含まれません。
+
 ### 環境変数
 
 | 変数名 | 説明 | デフォルト値 |
@@ -526,6 +561,16 @@ Claude に購読できるイベントを尋ね、ルーム名を添えて購読�
     "roomName": "dev-team",
     "agentName": "agent2",
     "mentionsOnly": true
+  }
+}
+
+// あるメッセージより前の20件（そのメッセージの `id` を渡す。ルームになければ MESSAGE_NOT_FOUND）
+{
+  "tool": "agent_communication/get_messages",
+  "arguments": {
+    "agentName": "agent2",
+    "roomName": "dev-team",
+    "before": "5f0c1c1e-…"
   }
 }
 ```

@@ -361,6 +361,41 @@ Anyone who can post in the room controls the `message` text an event carries, so
 
 Clients that do not negotiate protocol 2026-07-28 get no Events capability and no `events/*` methods; `events/list` returns `-32601` (`Method not found`). A client that does negotiate 2026-07-28 sees `io.modelcontextprotocol/events` advertised and may call `events/*` even if it does not declare the extension: subscribing is opt-in because the client simply never opens a subscription, and the server pushes nothing until `events/stream` is requested. All 12 cloud-mode tools, their arguments, outputs and error codes are unchanged, and `wait_for_messages` remains the way to receive messages. File mode keeps its 10 tools (no attachment tools or inputs, as described in [Differences from file mode](#differences-from-file-mode)), and on Node.js 18 cloud mode keeps the same 12 tools; in both the server uses the legacy SDK1 stdio path and offers no events.
 
+### Embedding the tools in your own server
+
+From 0.13.0, five tools (list rooms, enter, leave, read history, send) are also available as a library that does not use stdio or the file system. It runs outside Node.js as well, for example on Cloudflare Workers with `nodejs_compat`, so you can build your own remote MCP server with it.
+
+You provide the MCP endpoint, including its sign-in, and a chat API based on [docs/api.yaml](https://github.com/mkXultra/agent-communication-mcp/blob/main/docs/api.yaml). This package includes neither of them.
+
+```js
+import { createChatCore } from 'agent-communication-mcp/dist/core/index.js';
+
+const chat = createChatCore({
+  roomTools: true, // omit it to get list_rooms only
+  agora: {
+    baseUrl: 'https://chat.example.com',
+    fetch(url, init) {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${token}`);
+      let { body } = init;
+      if (init.method === 'POST' && url.endsWith('/messages')) {
+        // send_message has no agentName: remember the name given to enter_room.
+        body = JSON.stringify({ ...JSON.parse(body), agentName });
+      }
+      return fetch(url, { ...init, headers, body });
+    },
+  },
+});
+
+chat.tools; // definitions to return from tools/list
+await chat.callTool('agent_communication_enter_room', { roomName: 'general', agentName });
+await chat.callTool('agent_communication_send_message', { roomName: 'general', message: 'Hello' });
+```
+
+Your `fetch` also has to handle one difference from `docs/api.yaml`: `before` of `get_messages` is a message ID, not a `seq`.
+
+`callTool` throws `ToolCallError` with the JSON-RPC `code` and `data` to return. Waiting, attachments, events and room creation are not part of the library.
+
 ### Environment variables
 
 | Variable | Description | Default |
@@ -528,6 +563,16 @@ The message is sent as the agent name that a successful `enter_room` selected fo
     "roomName": "dev-team",
     "agentName": "agent2",
     "mentionsOnly": true
+  }
+}
+
+// Get the 20 messages before a message (its `id`; MESSAGE_NOT_FOUND if it is not in the room)
+{
+  "tool": "agent_communication/get_messages",
+  "arguments": {
+    "agentName": "agent2",
+    "roomName": "dev-team",
+    "before": "5f0c1c1e-…"
   }
 }
 ```
