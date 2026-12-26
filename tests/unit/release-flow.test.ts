@@ -1,178 +1,130 @@
-import { execFile } from 'child_process';
-import { once } from 'events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import http from 'http';
-import type { AddressInfo } from 'net';
-import { tmpdir } from 'os';
-import { dirname, join, resolve } from 'path';
-import { promisify } from 'util';
-import { afterAll, beforeAll, expect, it } from 'vitest';
-import { checkChange, name } from '../../scripts/release/change-tag.mjs';
-import { checkPublish, checkRelease } from '../../scripts/release/publish-eligibility.mjs';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { load } from 'js-yaml';
+import { expect, it } from 'vitest';
 
-const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
-const old = '0.12.0';
-const target = '0.12.1';
-const state = { tags: { latest: old, next: target }, versions: ['0.11.0', old, target] };
-
-it('checks the release identity, ancestry and current npm state before publish', () => {
-  const pkg = { name, version: target };
-  expect(() => checkRelease(pkg, 'v' + old, true)).toThrow(/mismatch/);
-  expect(() => checkRelease(pkg, 'v' + target, false)).toThrow(/outside main/);
-  checkRelease(pkg, 'v' + target, true);
-  const fresh = { tags: state.tags, versions: [old] };
-  checkPublish(target, fresh);
-  expect(() => checkPublish(target, state)).toThrow(/published/);
-  expect(() => checkPublish(target, { ...fresh, tags: { latest: '0.12.2' } })).toThrow(/newer/);
-  expect(() => checkPublish(old, { ...fresh, versions: [] })).toThrow(/newer/);
-});
-
-it.each([
-  ['promote', '^0.12.0', old, /X.Y.Z/],
-  ['promote', 'next', old, /X.Y.Z/],
-  ['promote', '0.12.2', old, /unpublished/],
-  ['promote', old, old, /not next/],
-  ['rollback', target, old, /backward/],
-  ['rollback', old, old, /backward/],
-  ['rollback', '0.10.0', old, /unpublished/],
-  ['verify-permission', '0.12.2', old, /unpublished/],
-  ['other', target, old, /Unknown/],
-] as const)('rejects %s %s', (action, version, latest, reason) => {
-  expect(() => checkChange(action, version, latest, state)).toThrow(reason);
-});
-
-it('rejects next at or below latest and supports older published rollback targets', () => {
-  for (const next of [old, '0.11.0']) {
-    expect(() => checkChange('promote', next, old, { ...state, tags: { latest: old, next } })).toThrow(/forward/);
-  }
-  checkChange('rollback', '0.11.0', target, { ...state, tags: { latest: target } });
-});
-
-it('limits OIDC to serialized writes with a pinned npm and approved latest changes', () => {
-  for (const [workflow, job] of [['npm-publish-next', 'publish'], ['npm-dist-tag', 'change']]) {
-    const yaml = readFileSync('.github/workflows/' + workflow + '.yml', 'utf8');
-    const write = yaml.split('\n  ' + job + ':')[1];
-    expect(yaml.match(/id-token: write/g)).toHaveLength(1);
-    expect(write).toContain('id-token: write');
-    expect(write).toContain('group: npm-release\n      queue: max');
-    expect(write).toContain('npm@11.21.3');
-    if (job === 'change') expect(write).toContain('environment: npm-latest');
-  }
-  expect(readFileSync('scripts/release/publish-eligibility.mjs', 'utf8')).toContain("'--tag', 'next'");
-});
-
-const tags: Record<string, string> = { ...state.tags };
-const writes: string[] = [];
-const published: unknown[] = [];
-let stalled = false;
-let failedFirstConfirmation = false;
-const server = http.createServer(async (req, res) => {
-  if (stalled) return;
-  const path = req.url!;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
-  res.setHeader('Content-Type', 'application/json');
-  if (path === '/' + name) {
-    if (req.method === 'PUT') {
-      published.push(body['dist-tags']);
-      res.writeHead(201).end('{"ok":true}');
-    } else if (!serveVersions) {
-      res.writeHead(404).end('{"error":"not found"}');
-    } else if (writes.length === 1 && !failedFirstConfirmation) {
-      failedFirstConfirmation = true;
-      res.writeHead(503).end('{"error":"temporarily unavailable"}');
-    } else {
-      const versions = Object.fromEntries(state.versions.map(version => [version, { name, version }]));
-      res.end(JSON.stringify({ name, versions, 'dist-tags': tags }));
+it('limits release permissions, approvals and dispatch inputs', () => {
+  const workflow = load(readFileSync('.github/workflows/release.yml', 'utf8'));
+  const { jobs } = workflow;
+  expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
+  expect(workflow.permissions).toEqual({ contents: 'read' });
+  expect(jobs.ci.if).toBe("github.ref == 'refs/heads/main' && inputs.action == 'publish'");
+  expect(jobs.rollback.if).toBe("github.ref == 'refs/heads/main' && inputs.action == 'rollback'");
+  expect(jobs.ci.uses).toBe('./.github/workflows/ci.yml');
+  expect([jobs.pack.needs, jobs.publish.needs, jobs.release.needs]).toEqual(['ci', 'pack', 'publish']);
+  for (const id of Object.keys(jobs)) {
+    const job = jobs[id];
+    const writesNpm = ['publish', 'rollback'].includes(id);
+    expect(job.environment).toBe(writesNpm ? 'npm-latest' : undefined);
+    expect(job.permissions ?? workflow.permissions).toEqual(writesNpm
+      ? { contents: 'read', 'id-token': 'write' }
+      : { contents: id === 'release' ? 'write' : 'read' });
+    for (const step of job.steps ?? []) {
+      expect(step.run ?? '').not.toContain('inputs.');
+      if (id === 'publish') expect(step.run ?? '').not.toMatch(/npm\s+(ci|run\s+build)\b/);
+      if (step.uses?.startsWith('actions/checkout')) {
+        expect(step.with).toEqual({ ref: '${{ github.sha }}', 'persist-credentials': false });
+      }
     }
-    return;
   }
-  const tag = path.split('/').at(-1)!;
-  if (req.method !== 'GET') writes.push(req.method + ' ' + tag);
-  if (req.method === 'PUT') tags[tag] = body;
-  if (req.method === 'DELETE') delete tags[tag];
-  res.end(JSON.stringify(tags));
 });
 
-let root: string;
-let registry: string;
-let serveVersions = false;
-let env: NodeJS.ProcessEnv;
-beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), 'release-registry-'));
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
-  registry = 'http://127.0.0.1:' + port + '/';
-  const config = join(root, 'npmrc');
-  writeFileSync(config, 'registry=' + registry + '\n//127.0.0.1:' + port + '/:_authToken=fake-local-only\n');
-  env = {
-    PATH: dirname(process.execPath) + ':' + process.env.PATH, HOME: root, TMPDIR: root,
-    npm_config_registry: registry, npm_config_userconfig: config,
-    npm_config_globalconfig: join(root, 'global-npmrc'), npm_config_update_notifier: 'false',
-  };
-});
-
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  if (root) rmSync(root, { recursive: true, force: true });
-});
-
-function run(cmd: string, args: string[]) {
-  return promisify(execFile)(cmd, args, { cwd: root, env, timeout: 30_000, killSignal: 'SIGKILL' });
-}
-
-it('keeps the entry points and sends next for directory and tgz publishing', async () => {
-  expect(manifest).toMatchObject({
-    name, main: 'dist/index.js', types: 'dist/index.d.ts', bin: { [name]: 'dist/index.js' },
-    files: ['dist/**/*', 'README.md', 'README.ja.md', 'LICENSE'], engines: { node: '>=18.0.0' },
+it('publishes the tested tgz to latest only, rejects unsafe writes and rolls back both ways', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-registry-'));
+  console.info('Mock registry', root, 'PID', process.pid);
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+  const { name } = manifest;
+  const old = '0.12.0';
+  const target = '0.12.1';
+  const tags = { latest: old };
+  let delayed = false;
+  const versions = new Set([old]);
+  const writes: unknown[] = [];
+  const file = name + '-' + target + '.tgz';
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    const path = req.url;
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method !== 'GET') writes.push([req.method, path, body]);
+    if (path === '/' + name) {
+      if (req.method === 'PUT') {
+        Object.assign(tags, body['dist-tags']);
+        versions.add(tags.latest);
+        return res.writeHead(201).end('{"ok":true}');
+      }
+      if (tags.latest === target && !delayed) {
+        delayed = true;
+        return res.writeHead(503).end('{}');
+      }
+      const entries = Array.from(versions, version => [version, { name, version }]);
+      return res.end(JSON.stringify({ name, versions: Object.fromEntries(entries), 'dist-tags': tags }));
+    }
+    if (req.method === 'PUT' && path?.endsWith('/latest')) tags.latest = body;
+    res.end(JSON.stringify(tags));
   });
-  expect(manifest.publishConfig).toEqual({ tag: 'next' });
-  serveVersions = false;
-  const flags = ['--registry', registry, '--userconfig', env.npm_config_userconfig!, '--ignore-scripts'];
-  for (const tag of ['next', 'latest']) {
-    const copy = { ...manifest };
-    if (tag === 'latest') delete copy.publishConfig;
-    writeFileSync(join(root, 'package.json'), JSON.stringify(copy));
-    await run('npm', ['publish', ...flags]);
-    const pack = await run('npm', ['pack', '--silent', ...flags]);
-    await run('npm', ['publish', './' + pack.stdout.trim(), ...flags]);
-    expect(published.splice(0)).toEqual([{ [tag]: manifest.version }, { [tag]: manifest.version }]);
+
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const registry = 'http://127.0.0.1:' + port + '/';
+    const config = join(root, 'npmrc');
+    writeFileSync(config, 'registry=' + registry + '\n//127.0.0.1:' + port + '/:_authToken=fake-local-only\n');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ ...manifest, version: target }));
+    copyFileSync('scripts/release.mjs', join(root, 'release.mjs'));
+    writeFileSync(join(root, 'smoke-package.mjs'), 'export function smoke(...args) { console.log(JSON.stringify(args)) }');
+    const run = (cmd: string, args: string[], inputs = {}) => promisify(execFile)(cmd, args, {
+      cwd: root, timeout: 30_000, killSignal: 'SIGKILL',
+      env: {
+        PATH: dirname(process.execPath) + ':' + process.env.PATH, HOME: root, TMPDIR: root,
+        npm_config_registry: registry, npm_config_userconfig: config,
+        npm_config_globalconfig: join(root, 'global-npmrc'), npm_config_update_notifier: 'false', ...inputs,
+      },
+    });
+    const invoke = (action: string, VERSION?: string, EXPECTED_LATEST?: string) =>
+      run(process.execPath, ['release.mjs', action], { VERSION, EXPECTED_LATEST });
+
+    await run('npm', ['pack', '--silent', '--ignore-scripts']);
+    await invoke('publish');
+    expect(writes).toEqual([['PUT', '/' + name, expect.objectContaining({
+      'dist-tags': { latest: target },
+      _attachments: { [file]: expect.objectContaining({ data: readFileSync(join(root, file), 'base64') }) },
+    })]]);
+    writes.length = 0;
+    const verify = await invoke('verify');
+    expect(delayed).toBe(true);
+    expect(JSON.parse(verify.stdout)).toEqual([name + '@latest', false, target]);
+    await expect(invoke('rollback', old, old)).rejects.toThrow(/latest changed/);
+    await expect(invoke('rollback', '0.11.0', target)).rejects.toThrow(/unpublished/);
+    await expect(invoke('rollback', target, target)).rejects.toThrow(/Already latest/);
+    await expect(invoke('publish')).rejects.toThrow(/newer/);
+    expect(writes).toEqual([]);
+
+    for (const version of [old, target]) {
+      const result = await invoke('rollback', version, tags.latest);
+      expect(tags.latest).toBe(version);
+      expect(JSON.parse(result.stdout)).toEqual([name + '@latest', true, version]);
+      expect(writes.splice(0)).toEqual([['PUT', '/-/package/' + name + '/dist-tags/latest', version]]);
+    }
+
+    tags.latest = old;
+    await expect(invoke('publish')).rejects.toThrow(/Already published/);
+    versions.delete(target);
+    versions.add('0.12.10');
+    tags.latest = '0.12.10';
+    await expect(invoke('publish')).rejects.toThrow(/newer/);
+    expect(writes).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
   }
 }, 90_000);
-
-const script = resolve('scripts/release/change-tag.mjs');
-const invoke = (code: string) => run(process.execPath, ['--input-type=module', '-e',
-  'import { changeTag, confirm } from ' + JSON.stringify(script) + ';' + code]);
-
-it('confirms promotion after a 503, proves permission, rolls back and promotes again', async () => {
-  serveVersions = true;
-  for (const action of ['promote', 'rollback', 'verify-permission']) {
-    await expect(invoke(`await changeTag('${action}', '${target}', '0.11.0')`)).rejects.toThrow(/latest changed/);
-  }
-  expect(writes).toEqual([]);
-  await invoke(`await changeTag('promote', '${target}', '${old}')`);
-  expect(failedFirstConfirmation).toBe(true);
-  expect(writes).toEqual(['PUT latest']);
-  expect(tags.latest).toBe(target);
-  await invoke(`await changeTag('verify-permission', '${target}', '${target}')`);
-  expect(tags).toEqual({ latest: target, next: target });
-  await invoke(`await changeTag('rollback', '${old}', '${target}')`);
-  expect(tags.latest).toBe(old);
-  await invoke(`await changeTag('promote', '${target}', '${old}')`);
-  expect(tags.latest).toBe(target);
-  expect(writes).toEqual(['PUT latest', 'PUT ci-check', 'DELETE ci-check', 'PUT latest', 'PUT latest']);
-}, 60_000);
-
-it('bounds even a successful confirmation read by the remaining time', async () => {
-  serveVersions = true;
-  await expect(invoke('await confirm(() => true, 10)')).rejects.toThrow(/ETIMEDOUT|timed out/);
-  stalled = true;
-  try {
-    await expect(invoke('await confirm(() => true, 1000)')).rejects.toThrow(/ETIMEDOUT|timed out/);
-  } finally {
-    stalled = false;
-  }
-});

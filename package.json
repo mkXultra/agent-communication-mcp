@@ -13,9 +13,6 @@
     "README.ja.md",
     "LICENSE"
   ],
-  "publishConfig": {
-    "tag": "next"
-  },
   "directories": {
     "test": "tests"
   },

@@ -1,0 +1,108 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [publish, rollback]
+        required: true
+      version:
+        description: Target version (rollback only)
+        type: string
+      expected_latest:
+        description: Current latest (rollback only)
+        type: string
+
+permissions: { contents: read }
+
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main' && inputs.action == 'publish'
+    uses: ./.github/workflows/ci.yml
+
+  pack:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: timeout 120 npm install --global npm@11.21.3
+      - name: Check tag and smoke the tarball
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          tag=$(timeout 60 git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [ -n "$tag" ]; then
+            echo "::error::Tag v$VERSION already exists on origin"
+            exit 1
+          fi
+          timeout 300 npm ci
+          timeout 120 npm run build
+          file=$(timeout 60 npm pack --silent)
+          node scripts/smoke-package.mjs --spec "./$file"
+          echo "Version $VERSION at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$file" >> "$GITHUB_STEP_SUMMARY"
+          echo "TARBALL=$file" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: ${{ env.TARBALL }}
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: timeout 120 npm install --global npm@11.21.3
+      - uses: actions/download-artifact@v4
+        with: { name: package }
+      - run: node scripts/release.mjs publish
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: timeout 120 npm install --global npm@11.21.3
+      - run: node scripts/release.mjs verify
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes
+
+  rollback:
+    if: github.ref == 'refs/heads/main' && inputs.action == 'rollback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: timeout 120 npm install --global npm@11.21.3
+      - run: node scripts/release.mjs rollback
+        env:
+          VERSION: ${{ inputs.version }}
+          EXPECTED_LATEST: ${{ inputs.expected_latest }}

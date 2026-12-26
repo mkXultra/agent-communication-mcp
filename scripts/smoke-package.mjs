@@ -145,7 +145,7 @@ async function exercise(mode, terminate, context) {
   assert.equal(lines.length, 0, 'Unexpected JSON-RPC stdout');
 }
 
-// Only the approved tag workflow supplies expectedVersion, after confirming latest.
+// The release workflow supplies expectedVersion after confirming latest.
 export async function smoke(spec, basic, expectedVersion) {
   const root = mkdtempSync(join(tmpdir(), 'agent-communication-mcp-smoke-'));
   console.error('smoke root ' + root);
