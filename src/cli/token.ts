@@ -6,6 +6,7 @@
 import { API_URL_ENV, DEFAULT_API_URL, TOKEN_ENV, normalizeApiUrl } from '../cloud/config.js';
 import { parseApiErrorBody } from '../cloud/errors.js';
 import { cloudFetch } from '../cloud/http.js';
+import { USER_AGENT } from '../version.js';
 import type { TokenOptions } from './args.js';
 
 /** docs/api.yaml `createToken`: the `name` the label is sent as has at most 100 characters (code points). */
@@ -93,7 +94,7 @@ export async function issueToken(
   try {
     const response = await cloudFetch(url, {
       method: 'POST',
-      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': PACKAGE_NAME },
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': USER_AGENT },
       body: JSON.stringify(label === undefined ? {} : { name: label }),
       signal: AbortSignal.timeout(timeoutMs),
     });

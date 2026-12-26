@@ -1,6 +1,6 @@
 {
   "name": "agent-communication-mcp",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "MCP server enabling room-based messaging between multiple agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -13,11 +13,15 @@
     "README.ja.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "tag": "next"
+  },
   "directories": {
     "test": "tests"
   },
   "scripts": {
     "prepublishOnly": "npm run build",
+    "smoke:package": "node scripts/smoke-package.mjs",
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
@@ -71,10 +75,10 @@
     "vitest": "^3.2.3"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.3",
+    "@modelcontextprotocol/sdk": "1.17.0",
     "@modelcontextprotocol/server": "2.6.0",
-    "proper-lockfile": "^4.1.2",
-    "ws": "^8.21.3",
-    "zod": "^3.25.64"
+    "proper-lockfile": "4.1.2",
+    "ws": "8.23.4",
+    "zod": "3.25.76"
   }
 }

@@ -22,6 +22,9 @@ import {
 import { DEFAULT_API_URL } from '../../src/cloud/config.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
+/** Read from package.json, never typed out here: the version comes from one place. */
+const PACKAGE_VERSION = (JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string })
+  .version;
 
 const TOKEN = `agora_${'0f'.repeat(32)}`;
 /** The rest of agora's 201 response. */
@@ -151,7 +154,7 @@ describe('token: issuing', () => {
     expect(requests[0]!.headers).toMatchObject({
       'content-type': 'application/json',
       accept: 'application/json',
-      'user-agent': 'agent-communication-mcp',
+      'user-agent': `agent-communication-mcp/${PACKAGE_VERSION}`,
     });
     expect(requests[0]!.headers.authorization).toBeUndefined();
 

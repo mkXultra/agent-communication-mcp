@@ -3,13 +3,15 @@
 // test runs (e.g. reviewers in parallel) never share state. Instances run in their own process
 // group and are always killed as a group.
 
-import { spawn } from 'child_process';
+import childProcess, { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from 'fs';
+import { once } from 'events';
+import { appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
 import { cloudFetch as fetch } from '../../../src/cloud/http';
+import { captureHealth, debugLogName, writeFailureDiagnostics, type ExitInfo } from './diagnostics';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 
@@ -23,6 +25,10 @@ export interface AgoraInstance {
   readonly url: string;
   readonly port: number;
   readonly persistDir: string;
+  /** `wrangler.log` of the running instance (removed by `stop()` together with the work directory). */
+  readonly logFile: string;
+  /** Process group leader of the `wrangler dev` this instance started (a new one after `restart()`). */
+  readonly pid: number;
   /**
    * Passed as `--var API_VERSION:<instanceId>`; agora's `/health` echoes it, so a server that some other run
    * started on the same port is never taken for this one.
@@ -39,6 +45,10 @@ export interface StartAgoraOptions {
   startupTimeoutMs?: number;
   /** Port for the first attempt instead of a free one (tests of the port-collision handling). */
   firstPort?: number;
+  /** Name used in failure diagnostics: the globalSetup instances are `main` and `fault`. */
+  label?: 'main' | 'fault';
+  /** Base directory for failure diagnostics; the default is the run's `.codex-artifacts/cloud-tests/<run>/`. */
+  diagnosticsDir?: string;
 }
 
 export function resolveAgoraDir(): string {
@@ -84,6 +94,45 @@ export function getFreePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+const AUTH_DB_BINDING = /binding\s*=\s*"AUTH_DB"|"binding"\s*:\s*"AUTH_DB"/;
+
+/** Whether the agora checkout declares the `AUTH_DB` D1 binding (older checkouts have none). */
+export function agoraHasAuthDb(agoraDir: string): boolean {
+  for (const config of ['wrangler.toml', 'wrangler.jsonc', 'wrangler.json']) {
+    const file = path.join(agoraDir, config);
+    if (existsSync(file) && AUTH_DB_BINDING.test(readFileSync(file, 'utf8'))) return true;
+  }
+  return false;
+}
+
+function wranglerEnv(workDir: string) {
+  return {
+    PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH,
+    HOME: workDir, TMPDIR: workDir,
+    WRANGLER_LOG_PATH: path.join(workDir, debugLogName),
+    WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1', FORCE_COLOR: '0',
+  };
+}
+
+/**
+ * Applies agora's D1 migrations to a fresh persist directory: `wrangler dev` does not run them and the token
+ * endpoints answer 500 without them. Called once per persist root, before the startup attempts, never on restart.
+ */
+function applyD1Migrations(agoraDir: string, persistDir: string) {
+  if (!agoraHasAuthDb(agoraDir)) return;
+  return childProcess.spawnSync(
+    'npx',
+    ['wrangler', 'd1', 'migrations', 'apply', 'AUTH_DB', '--local', '--persist-to', persistDir],
+    {
+      cwd: agoraDir,
+      encoding: 'utf8',
+      // CI=1 skips the interactive confirmation; the backups are still written (into the persist directory).
+      env: { ...wranglerEnv(path.dirname(persistDir)), CI: '1' },
+      timeout: 120000,
+    },
+  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -149,12 +198,27 @@ export async function startAgora(options: StartAgoraOptions = {}): Promise<Agora
   const persistDir = path.join(workDir, 'state');
   const logFile = path.join(workDir, 'wrangler.log');
   const instanceId = `test-${randomUUID()}`;
+  const label = options.label ?? 'agora';
   const vars = { ...TEST_TOKEN_VARS, ...options.vars, API_VERSION: instanceId };
   let port = 0;
   let url = '';
   let pgid = 0;
+  // Set while this instance is being stopped on purpose (a stop or a restart is not an unexpected exit).
+  let stopping = false;
+  // Set when the running wrangler exits although the instance was healthy.
+  let exitInfo: ExitInfo | undefined;
+  let exitPromise: Promise<void> = Promise.resolve();
+  // Diagnostics are written asynchronously; stop() waits for them before deleting the log.
+  let pendingDiagnostics: Promise<void> = Promise.resolve();
 
-  const launch = async (): Promise<void> => {
+  const recordFailure = async (phase: 'startup' | 'unexpected-exit', exit?: ExitInfo) =>
+    writeFailureDiagnostics({
+      label, phase, logFile, exit,
+      health: await captureHealth(url, instanceId),
+      dir: options.diagnosticsDir,
+    });
+
+  const launch = async (recordStartupFailure: boolean): Promise<void> => {
     const inspectorPort = await getFreePort();
     const args = [
       'wrangler',
@@ -177,55 +241,94 @@ export async function startAgora(options: StartAgoraOptions = {}): Promise<Agora
       cwd: agoraDir,
       detached: true,
       stdio: ['ignore', log, log],
-      env: { ...process.env, WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1', FORCE_COLOR: '0' },
+      env: wranglerEnv(workDir),
     });
     closeSync(log);
-    if (!child.pid) throw new Error('Failed to spawn wrangler dev');
+    if (!child.pid) {
+      const [error] = await once(child, 'error');
+      appendFileSync(logFile, error.message + '\n');
+      if (recordStartupFailure) await recordFailure('startup');
+      throw new Error('Failed to spawn wrangler dev');
+    }
     pgid = child.pid;
+    stopping = false;
+    exitInfo = undefined;
     trackGroup(pgid);
 
     let exited = false;
-    child.once('exit', () => {
-      exited = true;
+    let healthy = false;
+    exitPromise = new Promise<void>((resolveExit) => {
+      child.once('exit', (code, signal) => {
+        exited = true;
+        const failed: ExitInfo = { code, signal, at: new Date().toISOString() };
+        exitInfo = failed;
+        if (healthy && !stopping) {
+          pendingDiagnostics = recordFailure('unexpected-exit', failed).then(() => undefined);
+        }
+        resolveExit();
+      });
     });
 
     const deadline = Date.now() + (options.startupTimeoutMs ?? 90000);
     while (Date.now() < deadline) {
       // Our wrangler is gone (e.g. it could not bind the port): whatever answers on the port is not ours.
       if (exited) break;
-      if (await probeHealth(url, instanceId)) return;
+      if (await probeHealth(url, instanceId)) {
+        healthy = true;
+        return;
+      }
       await sleep(200);
     }
     // The port was never ours, so there is nothing to wait for once the process group is gone.
     await stopGroup(false);
-    const tail = existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(-30).join('\n') : '';
-    throw new Error(`wrangler dev did not become healthy on ${url} (AGORA_DIR=${agoraDir})\n${tail}`);
+    if (recordStartupFailure) await recordFailure('startup', exitInfo);
+    throw new Error(`wrangler dev did not become healthy on ${url}`);
   };
 
   const stopGroup = async (releasePort = true): Promise<void> => {
     if (!pgid) return;
     const group = pgid;
+    stopping = true;
     killGroup(group, 'SIGTERM');
     const deadline = Date.now() + 10000;
     while (groupAlive(group) && Date.now() < deadline) await sleep(100);
     if (groupAlive(group)) {
       killGroup(group, 'SIGKILL');
-      while (groupAlive(group)) await sleep(50);
+      const killDeadline = Date.now() + 5000;
+      while (groupAlive(group) && Date.now() < killDeadline) await sleep(50);
+      if (groupAlive(group)) throw new Error('wrangler group did not stop');
     }
     liveGroups.delete(group);
     pgid = 0;
+    await Promise.race([exitPromise, sleep(5000)]);
+    await pendingDiagnostics;
     if (!releasePort) return;
     // The port has to be released before a restart can bind it again.
     const portDeadline = Date.now() + 10000;
     while ((await portAnswers(url)) && Date.now() < portDeadline) await sleep(100);
   };
 
-  // Another process may take the free port before wrangler binds it: try again with a new port.
+  // The D1 schema is part of a fresh persist root: apply it once, before the startup attempts (never on restart).
+  try {
+    const result = applyD1Migrations(agoraDir, persistDir);
+    if (result && result.status !== 0) {
+      const exit = { code: result.status, signal: result.signal, at: new Date().toISOString() };
+      appendFileSync(logFile, [result.stdout, result.stderr, result.error?.message].join('\n'));
+      writeFailureDiagnostics({ label, phase: 'migration', logFile, exit, dir: options.diagnosticsDir });
+      throw new Error(`wrangler d1 migrations apply AUTH_DB failed (exit ${result.status ?? result.signal})`);
+    }
+  } catch (error) {
+    rmSync(workDir, { recursive: true, force: true });
+    throw error;
+  }
+
+  // Another process may take the free port before wrangler binds it: try again with a new port. Only the last
+  // attempt writes a failure record: a lost port race is expected and retried, not a failure of this run.
   for (let attempt = 1; ; attempt++) {
     port = attempt === 1 && options.firstPort ? options.firstPort : await getFreePort();
     url = `http://127.0.0.1:${port}`;
     try {
-      await launch();
+      await launch(attempt >= 3);
       break;
     } catch (error) {
       if (attempt >= 3) {
@@ -239,6 +342,10 @@ export async function startAgora(options: StartAgoraOptions = {}): Promise<Agora
     url,
     port,
     persistDir,
+    logFile,
+    get pid() {
+      return pgid;
+    },
     instanceId,
     async stop() {
       await stopGroup();
@@ -246,7 +353,7 @@ export async function startAgora(options: StartAgoraOptions = {}): Promise<Agora
     },
     async restart() {
       await stopGroup();
-      await launch();
+      await launch(true);
     },
   };
 }
@@ -260,7 +367,7 @@ export async function issueToken(url: string, name: string): Promise<string> {
   });
   const body = (await response.json()) as { token?: string };
   if (response.status !== 201 || !body.token) {
-    throw new Error(`POST /tokens failed with HTTP ${response.status}: ${JSON.stringify(body)}`);
+    throw new Error(`POST /tokens failed with HTTP ${response.status}`);
   }
   return body.token;
 }

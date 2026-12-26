@@ -6,6 +6,7 @@ import { AppError } from '../errors/index.js';
 import type { CloudConfig } from './config.js';
 import { CloudTransportError, parseApiErrorBody, toAppError, type ApiErrorContext } from './errors.js';
 import { cloudFetch } from './http.js';
+import { USER_AGENT } from '../version.js';
 import type {
   ApiAgentProfile,
   ApiAttachmentPurgePreview,
@@ -76,7 +77,6 @@ export interface CloudApiClientOptions {
   retryBaseDelayMs?: number;
 }
 
-const USER_AGENT = 'agent-communication-mcp';
 const ROOM_LIST_PAGE_SIZE = 200;
 const MAX_RETRY_AFTER_MS = 5000;
 

@@ -10,17 +10,35 @@
 import { randomUUID } from 'crypto';
 import { beforeEach, inject } from 'vitest';
 import { deleteAllRooms, issueToken } from './agora';
+import { captureHealth, writeFailureDiagnostics } from './diagnostics';
 
 const agoraUrl = inject('agoraUrl');
 if (!agoraUrl) {
   throw new Error(`Cloud mode tests could not start agora with wrangler dev: ${inject('agoraError') || 'unknown error'}`);
 }
 
-const token = await issueToken(agoraUrl, `agent-communication-mcp vitest ${randomUUID()}`);
+async function diagnose(phase: 'issue-token' | 'delete-rooms') {
+  writeFailureDiagnostics({
+    label: 'main',
+    phase,
+    logFile: inject('agoraLogFile'),
+    health: await captureHealth(agoraUrl, inject('agoraInstanceId')),
+    dir: inject('cloudDiagnosticsDir'),
+  });
+}
 
+const token = await issueToken(agoraUrl, `agent-communication-mcp vitest ${randomUUID()}`).catch(async error => {
+  await diagnose('issue-token');
+  throw error;
+});
 process.env.AGENT_COMM_API_URL = agoraUrl;
 process.env.AGENT_COMM_TOKEN = token;
 
 beforeEach(async () => {
-  await deleteAllRooms(agoraUrl, token);
+  try {
+    await deleteAllRooms(agoraUrl, token);
+  } catch (error) {
+    await diagnose('delete-rooms');
+    throw error;
+  }
 });

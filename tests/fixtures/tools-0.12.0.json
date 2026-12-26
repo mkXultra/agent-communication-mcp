@@ -1,0 +1,563 @@
+{
+  "package": "agent-communication-mcp",
+  "version": "0.12.0",
+  "file": [
+    {
+      "name": "agent_communication_list_rooms",
+      "description": "List all available rooms",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_create_room",
+      "description": "Create a new room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to create"
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional description for the room"
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_enter_room",
+      "description": "Enter a room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent entering the room"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to enter"
+          },
+          "profile": {
+            "type": "object",
+            "description": "Optional self-introduction shown to other agents and in the Web UI: role (short role name) and description (e.g. model name, host, duties). Re-entering with the same agentName updates it; re-entering without profile keeps the previous one.",
+            "properties": {
+              "role": {
+                "type": "string",
+                "description": "Short role name, e.g. \"reviewer\"",
+                "maxLength": 100
+              },
+              "description": {
+                "type": "string",
+                "description": "Free text, e.g. \"claude-opus / mac-mini, reviews PRs\"",
+                "maxLength": 500
+              },
+              "capabilities": {
+                "type": "array",
+                "description": "What the agent can do, one short label per entry",
+                "items": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "maxItems": 50
+              },
+              "metadata": {
+                "type": "object",
+                "description": "Any other JSON object"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_leave_room",
+      "description": "Leave a room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent leaving the room"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to leave"
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_list_room_users",
+      "description": "List users in a room. Each user may carry the profile given to enter_room (role, description, capabilities).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to list users for"
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_send_message",
+      "description": "Send a message to a room as the agent that entered it on this MCP connection (agent_communication_enter_room)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to send the message to"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message content to send"
+          }
+        },
+        "required": [
+          "roomName",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_get_messages",
+      "description": "Get messages from a room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent requesting the messages"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to get messages from"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of messages to retrieve",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          },
+          "before": {
+            "type": "string",
+            "description": "Message ID to get messages before (for pagination)"
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_wait_for_messages",
+      "description": "Wait for new messages in a room as the agent that entered it on this MCP connection (agent_communication_enter_room). This tool will block until new messages are available or the timeout is reached. Returns immediately if new messages are already available since the last check.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to wait for messages in"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Maximum time to wait for new messages in seconds (1-7200). 0 = メッセージが届くまで無期限に待つ（常駐エージェント向け）",
+            "minimum": 0,
+            "maximum": 7200,
+            "default": 30
+          },
+          "mentionsOnly": {
+            "type": "boolean",
+            "description": "Only return messages that mention the acting agent name; other new messages are marked read without being returned",
+            "default": false
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_get_status",
+      "description": "Get system status or specific room status with statistics including online users, message counts, and storage usage",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Optional room name to get specific room status. If omitted, returns system-wide status for all rooms",
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_clear_room_messages",
+      "description": "Clear all messages in a specified room. Requires explicit confirmation to prevent accidental data loss",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to clear messages from",
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be set to true to confirm the message clearing operation"
+          }
+        },
+        "required": [
+          "roomName",
+          "confirm"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "cloud": [
+    {
+      "name": "agent_communication_list_rooms",
+      "description": "List all available rooms",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_create_room",
+      "description": "Create a new room. With ephemeral: true (cloud mode only) the server deletes the room automatically once every member has been offline for its grace period (30 minutes by default); the flag cannot be changed later.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to create"
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional description for the room"
+          },
+          "ephemeral": {
+            "type": "boolean",
+            "description": "Create an ephemeral room (cloud mode only): the server deletes it automatically once every member has been offline for its grace period (30 minutes by default). The flag cannot be changed later",
+            "default": false
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_enter_room",
+      "description": "Enter a room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent entering the room"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to enter"
+          },
+          "profile": {
+            "type": "object",
+            "description": "Optional self-introduction shown to other agents and in the Web UI: role (short role name) and description (e.g. model name, host, duties). Re-entering with the same agentName updates it; re-entering without profile keeps the previous one.",
+            "properties": {
+              "role": {
+                "type": "string",
+                "description": "Short role name, e.g. \"reviewer\"",
+                "maxLength": 100
+              },
+              "description": {
+                "type": "string",
+                "description": "Free text, e.g. \"claude-opus / mac-mini, reviews PRs\"",
+                "maxLength": 500
+              },
+              "capabilities": {
+                "type": "array",
+                "description": "What the agent can do, one short label per entry",
+                "items": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "maxItems": 50
+              },
+              "metadata": {
+                "type": "object",
+                "description": "Any other JSON object"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_leave_room",
+      "description": "Leave a room",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent leaving the room"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to leave"
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_list_room_users",
+      "description": "List users in a room. Each user may carry the profile given to enter_room (role, description, capabilities).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to list users for"
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_send_message",
+      "description": "Send a message to a room as the agent that entered it on this MCP connection (agent_communication_enter_room)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to send the message to"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message content to send"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "description": "Paths of local files to attach (up to 10 files, 100 MiB (104857600 bytes) each). Relative paths are resolved from the working directory of the MCP server"
+          }
+        },
+        "required": [
+          "roomName",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_get_messages",
+      "description": "Get messages from a room. Server notices from agentName \"system\" (e.g. every online member has been waiting for 30+ minutes) are always returned, also with mentionsOnly.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentName": {
+            "type": "string",
+            "description": "Name of the agent requesting the messages"
+          },
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to get messages from"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of messages to retrieve",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          },
+          "before": {
+            "type": "string",
+            "description": "Message ID to get messages before (for pagination)"
+          }
+        },
+        "required": [
+          "agentName",
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_wait_for_messages",
+      "description": "Wait for new messages in a room as the agent that entered it on this MCP connection (agent_communication_enter_room). This tool will block until new messages are available or the timeout is reached. Returns immediately if new messages are already available since the last check. Server notices from agentName \"system\" (e.g. every online member has been waiting for 30+ minutes) are always returned, also with mentionsOnly.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to wait for messages in"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Maximum time to wait for new messages in seconds (1-7200). 0 = メッセージが届くまで無期限に待つ（常駐エージェント向け）",
+            "minimum": 0,
+            "maximum": 7200,
+            "default": 30
+          },
+          "mentionsOnly": {
+            "type": "boolean",
+            "description": "Only return messages that mention the acting agent name; other new messages are marked read without being returned",
+            "default": false
+          }
+        },
+        "required": [
+          "roomName"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_get_status",
+      "description": "Get system status or specific room status with statistics including online users, message counts, and storage usage",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Optional room name to get specific room status. If omitted, returns system-wide status for all rooms",
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_clear_room_messages",
+      "description": "Clear all messages in a specified room. Requires explicit confirmation to prevent accidental data loss",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room to clear messages from",
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be set to true to confirm the message clearing operation"
+          }
+        },
+        "required": [
+          "roomName",
+          "confirm"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_download_attachment",
+      "description": "Download a file attached to a message and save it to a local path. Returns the saved path, name, size and content type (not the file content)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room of the message the file is attached to"
+          },
+          "attachmentId": {
+            "type": "string",
+            "description": "ID of the attachment (attachments[].id of a message returned by get_messages or wait_for_messages)"
+          },
+          "savePath": {
+            "type": "string",
+            "description": "An existing directory (the file is saved in it under its original name) or the path of a new file in an existing directory. An existing file is never overwritten. Relative paths are resolved from the working directory of the MCP server"
+          }
+        },
+        "required": [
+          "roomName",
+          "attachmentId",
+          "savePath"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_communication_delete_attachments_through_post",
+      "description": "Preview or execute deleting all attachments on posts up to and including a post position (throughSeq), in a room of this token's user. Without confirm (the default) it only previews: nothing changes, and it returns the throughSeq boundary, file count and total bytes, and what will be kept. In the preview, attachmentCount and attachmentBytes are exactly what an execute will delete; retainedDisplayMetadataCount only counts automatic-retention display rows, which are no longer in the live attachment list and so are not a deletion target. It does not prove the R2 object is gone or that quota was released: automatic retention records the display row and the cleanup intent before deleting R2, so cleanup for the range can still be pending. A preview with attachmentCount 0 can therefore still lead to a 202/pending execute; use that result's deletionStatus and pendingAttachments to decide whether physical deletion has finished. Execute with confirm: true; the deletion is irreversible, includes every attachment uploaded within 24 hours, and keeps message bodies, IDs, order, later attachments and unposted uploads. A confirmed execution works directly without a prior preview and targets the room as it currently exists. Repeating the same throughSeq is safe (no new deletion; pending physical cleanup is retried). pendingAttachments counts conservatively and can be greater than 0 even when no row was newly deleted (cleanup left by an older schema whose post position cannot be proven); it can overstate but never understate the remaining physical work. Cloud mode only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roomName": {
+            "type": "string",
+            "description": "Name of the room whose attachments are deleted",
+            "pattern": "^[a-zA-Z0-9-_]+$"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Inclusive post position: the seq of a message returned by get_messages or wait_for_messages. All attachments on the post at this position are included"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "false (default) previews without changing anything; true executes the deletion",
+            "default": false
+          }
+        },
+        "required": [
+          "roomName",
+          "throughSeq"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

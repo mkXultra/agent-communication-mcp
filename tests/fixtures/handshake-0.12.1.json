@@ -1,0 +1,113 @@
+{
+  "package": "agent-communication-mcp",
+  "version": "0.12.1",
+  "request": {
+    "protocolVersion": "2025-11-25",
+    "unjoinedSendMessage": {
+      "name": "agent_communication_send_message",
+      "arguments": {
+        "roomName": "smoke-room",
+        "message": "hello"
+      }
+    }
+  },
+  "cases": {
+    "node18-file": {
+      "appliesTo": [
+        "18.x"
+      ],
+      "mode": "file",
+      "measuredRuntime": "v18.20.8",
+      "stdio": "sdk1",
+      "initialize": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "tools": {}
+        },
+        "serverInfo": {
+          "name": "agent-communication",
+          "version": "<package-version>"
+        }
+      },
+      "unjoinedSendMessage": {
+        "code": -32602,
+        "message": "MCP error -32602: This MCP connection has not entered room 'smoke-room'. Call agent_communication_enter_room with roomName 'smoke-room' and the agentName to act as, then try again."
+      }
+    },
+    "node18-cloud": {
+      "appliesTo": [
+        "18.x"
+      ],
+      "mode": "cloud",
+      "measuredRuntime": "v18.20.8",
+      "stdio": "sdk1",
+      "initialize": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "tools": {}
+        },
+        "serverInfo": {
+          "name": "agent-communication",
+          "version": "<package-version>"
+        }
+      },
+      "unjoinedSendMessage": {
+        "code": -32602,
+        "message": "MCP error -32602: This MCP connection has not entered room 'smoke-room'. Call agent_communication_enter_room with roomName 'smoke-room' and the agentName to act as, then try again."
+      }
+    },
+    "node22-file": {
+      "appliesTo": [
+        "20.x",
+        "22.x",
+        "24.x"
+      ],
+      "mode": "file",
+      "measuredRuntime": "v22.24.0",
+      "stdio": "sdk1",
+      "initialize": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "tools": {}
+        },
+        "serverInfo": {
+          "name": "agent-communication",
+          "version": "<package-version>"
+        }
+      },
+      "unjoinedSendMessage": {
+        "code": -32602,
+        "message": "MCP error -32602: This MCP connection has not entered room 'smoke-room'. Call agent_communication_enter_room with roomName 'smoke-room' and the agentName to act as, then try again."
+      }
+    },
+    "node22-cloud": {
+      "appliesTo": [
+        "20.x",
+        "22.x",
+        "24.x"
+      ],
+      "mode": "cloud",
+      "measuredRuntime": "v22.24.0",
+      "stdio": "sdk2",
+      "initialize": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "tools": {
+            "listChanged": true
+          }
+        },
+        "serverInfo": {
+          "name": "agent-communication",
+          "version": "<package-version>"
+        }
+      },
+      "unjoinedSendMessage": {
+        "code": -32602,
+        "message": "MCP error -32602: This MCP connection has not entered room 'smoke-room'. Call agent_communication_enter_room with roomName 'smoke-room' and the agentName to act as, then try again.",
+        "data": {
+          "errorCode": "ROOM_IDENTITY_REQUIRED"
+        }
+      }
+    }
+  }
+}

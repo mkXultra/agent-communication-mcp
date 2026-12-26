@@ -1,0 +1,63 @@
+name: Publish to next
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: ${{ !github.event.release.prerelease }}
+    uses: ./.github/workflows/ci.yml
+
+  pack:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: timeout 120 npm install --global npm@11.21.3
+      - run: timeout 300 npm ci
+      - run: timeout 120 npm run build
+      - run: |
+          file=$(timeout 60 npm pack --silent)
+          node scripts/smoke-package.mjs --spec "./$file"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: agent-communication-mcp-*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: npm-release
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: timeout 120 npm install --global npm@11.21.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - name: Publish tested tarball with --tag next
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node scripts/release/publish-eligibility.mjs

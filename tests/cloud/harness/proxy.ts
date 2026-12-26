@@ -1,5 +1,5 @@
 // Test harness: an HTTP / WebSocket pass-through proxy in front of the real agora.
-// It never answers API requests itself; it only changes the network conditions around them:
+// It forwards API requests except for the simulated upload failure:
 // - refuse, drop or leave WebSocket upgrades unanswered (an environment where WebSockets cannot be established)
 // - drop, delay or hold responses (a lost response, a slow server, a hanging connection)
 // - black-hole the WebSocket connections that are open, without closing them (a NAT that forgot the mapping)
@@ -7,6 +7,7 @@
 // - record requests and the client -> server WebSocket frames (with the time each arrived)
 // - cut proxied WebSocket connections
 
+import { randomUUID } from 'crypto';
 import http from 'http';
 import net from 'net';
 
@@ -39,6 +40,7 @@ export class AgoraProxy {
   extraHeaders: Record<string, string> = {};
   /** Extra headers for the requests the function returns them for (added after `extraHeaders`). */
   headersFor: (request: RecordedRequest) => Record<string, string> | undefined = () => undefined;
+  failUpload?: RequestPredicate;
 
   private dropNext: RequestPredicate | undefined;
   private delays: Array<{ match: RequestPredicate; ms: number }> = [];
@@ -72,6 +74,7 @@ export class AgoraProxy {
     this.webSocketDelayMs = 0;
     this.extraHeaders = {};
     this.headersFor = () => undefined;
+    this.failUpload = undefined;
     this.dropNext = undefined;
     this.delays = [];
     this.hold = undefined;
@@ -152,6 +155,16 @@ export class AgoraProxy {
   private forward(req: http.IncomingMessage, res: http.ServerResponse): void {
     const record = { method: req.method ?? 'GET', path: req.url ?? '/' };
     this.requests.push(record);
+    if (this.failUpload?.(record)) {
+      req.once('end', () => {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 'STORAGE_ERROR', message: 'Storage error', retryable: true, details: { correlationId: randomUUID() },
+        }));
+      });
+      req.resume();
+      return;
+    }
     if (this.hold?.(record)) {
       // Leave the client waiting; the socket is destroyed by reset() or when the proxy closes. A client that gives
       // up ends its side (`end`); destroy this side too, so the release is observable and `close()` has nothing left

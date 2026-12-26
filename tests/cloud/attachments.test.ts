@@ -648,10 +648,10 @@ describe('attachment failures reported by agora (FAULT_INJECTION=1)', () => {
     const first = await localFile('first.txt', 'first');
     const second = await localFile('second.txt', 'second');
     let uploads = 0;
-    proxy.headersFor = (request) =>
-      request.method === 'POST' && request.path.startsWith('/rooms/r2-put/attachments') && ++uploads === 2
-        ? { 'x-agora-fault': 'r2.put' }
-        : undefined;
+    // Cancelling the body for an injected r2.put failure can crash Wrangler 4.128.0's dev ProxyWorker.
+    // Have the test proxy drain the second upload and return the same storage error.
+    proxy.failUpload = (request) =>
+      request.method === 'POST' && request.path.startsWith('/rooms/r2-put/attachments') && ++uploads === 2;
 
     const error = await appError(
       backend().messaging.sendMessage({ agentName: 'alice', roomName: 'r2-put', message: 'x', attachments: [first, second] }),
