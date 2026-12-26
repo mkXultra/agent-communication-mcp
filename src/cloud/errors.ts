@@ -20,7 +20,7 @@ import {
   StorageError,
 } from '../errors/index.js';
 import { MESSAGE_MAX_LENGTH } from '../schemas/message.schema.js';
-import { MAX_ATTACHMENT_BYTES } from './attachments.js';
+import { MAX_ATTACHMENT_BYTES } from './limits.js';
 import type { ApiErrorBody } from './types.js';
 
 /** What the caller was doing; used to rebuild the file-mode error messages. */

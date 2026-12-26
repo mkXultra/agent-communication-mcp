@@ -1,5 +1,5 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { LockService } from '../services/LockService';
 import { MessagingAdapter } from '../adapters/MessagingAdapter';
@@ -7,6 +7,7 @@ import { RoomsAdapter } from '../adapters/RoomsAdapter';
 import { ManagementAdapter } from '../adapters/ManagementAdapter';
 import { allTools, cloudTools, handleDeleteAttachmentsThroughPost, handleDownloadAttachment, toolHandlers } from '../tools/index';
 import { AppError } from '../errors/index';
+import { toolError } from '../core/toolError';
 import { getCloudBackend, type CloudBackend, type OperatingMode } from '../cloud/index';
 import { RoomIdentity } from './RoomIdentity';
 
@@ -148,34 +149,8 @@ export class ToolRegistry {
 
       return result;
     } catch (error) {
-      // Convert AppError to MCP error format
-      if (error instanceof AppError) {
-        // Map HTTP status codes to JSON-RPC error codes
-        // 404 for resources (rooms, agents) should be InvalidParams, not MethodNotFound
-        const errorCode = error.statusCode >= 400 && error.statusCode < 500 ? ErrorCode.InvalidParams :
-                        ErrorCode.InternalError;
-        throw new McpError(
-          errorCode,
-          error.message,
-          { errorCode: error.code }
-        );
-      }
-
-      // Handle validation errors (from zod)
-      if (error instanceof Error && error.name === 'ZodError') {
-        throw new McpError(
-          ErrorCode.InvalidParams,
-          `Validation error: ${error.message}`,
-          { errorCode: 'VALIDATION_ERROR' }
-        );
-      }
-
-      // Handle unknown errors
-      throw new McpError(
-        ErrorCode.InternalError,
-        error instanceof Error ? error.message : 'Internal server error',
-        { errorCode: 'INTERNAL_ERROR' }
-      );
+      const { code, message, data } = toolError(error);
+      throw new McpError(code, message, data);
     }
   }
 

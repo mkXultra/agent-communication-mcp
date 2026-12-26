@@ -1,9 +1,8 @@
 // Agent Communication MCP Server - HTTP client for the cloud API (docs/api.yaml)
-// Uses the fetch built into Node 18+ (through cloudFetch, see http.ts). Every request carries `Authorization: Bearer <token>`.
+// Defaults to Node's fetch through cloudFetch (see http.ts). A transport can supply authentication itself.
 
 import { randomUUID } from 'crypto';
 import { AppError } from '../errors/index.js';
-import type { CloudConfig } from './config.js';
 import { CloudTransportError, parseApiErrorBody, toAppError, type ApiErrorContext } from './errors.js';
 import { cloudFetch } from './http.js';
 import { USER_AGENT } from '../version.js';
@@ -71,7 +70,10 @@ export interface CallOptions {
   signal?: AbortSignal;
 }
 
+type ClientFetch = (url: URL, init: RequestInit) => Promise<Response>;
+
 export interface CloudApiClientOptions {
+  fetch?: ClientFetch;
   requestTimeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -156,14 +158,16 @@ function fileNameFromContentDisposition(header: string | null): string | undefin
 
 export class CloudApiClient {
   readonly apiUrl: string;
-  private readonly token: string;
+  private readonly token?: string;
+  private readonly fetch: ClientFetch;
   private readonly requestTimeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
 
-  constructor(config: CloudConfig, options: CloudApiClientOptions = {}) {
+  constructor(config: { apiUrl: string; token?: string }, options: CloudApiClientOptions = {}) {
     this.apiUrl = config.apiUrl;
     this.token = config.token;
+    this.fetch = options.fetch ?? cloudFetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30000;
     this.maxRetries = options.maxRetries ?? 2;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
@@ -174,12 +178,13 @@ export class CloudApiClient {
    * ------------------------------------------------------------------ */
 
   /** GET /rooms, following `nextCursor` until every room of the user is listed. */
-  async listRooms(): Promise<ApiRoom[]> {
+  async listRooms(signal?: AbortSignal): Promise<ApiRoom[]> {
     const rooms: ApiRoom[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.request<ApiRoomList>('GET', '/rooms', {
         query: { limit: ROOM_LIST_PAGE_SIZE, cursor },
+        signal,
         retry: true,
       });
       rooms.push(...page.rooms);
@@ -436,7 +441,10 @@ export class CloudApiClient {
   }
 
   requestHeaders(): Record<string, string> {
-    return { authorization: `Bearer ${this.token}`, 'user-agent': USER_AGENT };
+    return {
+      ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
+      'user-agent': USER_AGENT,
+    };
   }
 
   /* ---------------------------------------------------------------------
@@ -544,7 +552,7 @@ export class CloudApiClient {
     try {
       let response: Response;
       try {
-        response = await cloudFetch(url, { method, headers, body: requestBody, duplex: 'half', signal: controller.signal });
+        response = await this.fetch(url, { method, headers, body: requestBody, duplex: 'half', signal: controller.signal });
       } catch (error) {
         throw sourceError ?? failed(error);
       }
@@ -575,7 +583,7 @@ export class CloudApiClient {
     else signal?.addEventListener('abort', cancel, { once: true });
 
     try {
-      const response = await cloudFetch(url, { method, headers, body, signal: controller.signal });
+      const response = await this.fetch(url, { method, headers, body, signal: controller.signal });
       const text = await response.text();
       return { status: response.status, text, retryAfter: response.headers.get('retry-after') };
     } catch (error) {

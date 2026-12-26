@@ -15,9 +15,10 @@ import {
   FileNotFoundError,
   ValidationError,
 } from '../errors/index.js';
+import { MAX_ATTACHMENT_BYTES } from './limits.js';
 
-/** docs/cloud-architecture.md §9 `MAX_ATTACHMENT_BYTES`: 100 MiB (104857600 bytes, inclusive) per file. */
-export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+export { MAX_ATTACHMENT_BYTES };
+
 /** docs/api.yaml `sendMessage.attachments.maxItems`. */
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 /** The Content-Type of a file whose extension is not in {@link CONTENT_TYPES}. */
