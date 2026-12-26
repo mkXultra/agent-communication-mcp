@@ -71,7 +71,8 @@ export const remoteTools = [
   },
   {
     definition: defineTool('leave_room',
-      'Leave after posting. This also leaves the room for all other conversations on this connection.'),
+      'Leave only when the user asks. Leaving is not required after posting, and it also applies to all other ' +
+      'conversations on this connection.'),
     run: membership('leave'),
   },
   {
