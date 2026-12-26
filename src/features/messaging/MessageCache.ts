@@ -29,7 +29,7 @@ export class MessageCache {
    */
   private generateCacheKey(params: GetMessagesParams): string {
     const { roomName, limit = 20, offset = 0, mentionsOnly = false, agentName = '' } = params;
-    return `${roomName}:${limit}:${offset}:${mentionsOnly}:${agentName}`;
+    return `${roomName}:${limit}:${offset}:${mentionsOnly}:${JSON.stringify([agentName, params.before])}`;
   }
 
   /**

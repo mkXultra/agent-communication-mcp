@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createChatCore, ToolCallError, type AgoraTransport } from '../../src/core/index.js';
+import { enterRoomTool, leaveRoomTool } from '../../src/tools/room.js';
+import { getMessagesTool, sendMessageTool } from '../../src/tools/messaging.js';
 
 const prefix = 'agent_communication_';
 const baseUrl = 'https://agora.invalid/api';
@@ -9,7 +11,8 @@ const agentName = 'chatgpt_572b7a0d';
 const timestamp = '2026-12-26T00:00:00Z';
 const message = 'hello';
 const tools = ['list_rooms', 'enter_room', 'leave_room', 'get_messages', 'send_message'];
-const roomArgs = (name: string) => name === 'send_message' ? { roomName, message } : { roomName };
+const roomArgs = (name: string) => name === 'send_message' ? { roomName, message }
+  : name === 'enter_room' || name === 'leave_room' ? { roomName, agentName } : { roomName };
 
 function setup() {
   const fetch = vi.fn<AgoraTransport['fetch']>();
@@ -35,45 +38,56 @@ it('exposes and dispatches the four additions only when enabled', async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('lists, joins and leaves with the name assigned by Agora', async () => {
+it('uses the PC schemas with only the history agent name made optional', () => {
+  const { core } = setup();
+  for (const tool of [enterRoomTool, leaveRoomTool, getMessagesTool, sendMessageTool]) {
+    const remote = core.tools.find(t => t.name === tool.name)!;
+    expect(remote.description.startsWith(tool.description!)).toBe(true);
+    expect(remote.inputSchema).toStrictEqual(tool === getMessagesTool
+      ? { ...tool.inputSchema, required: ['roomName'] } : tool.inputSchema);
+  }
+});
+
+it('lists, joins with a chosen name and profile and leaves by name', async () => {
   const { call, fetch, requests } = setup();
+  const profile = { role: 'writer', capabilities: ['edit'] };
   const membership = { success: true, roomName, agentName };
   fetch.mockResolvedValueOnce(Response.json({ rooms: [] }))
     .mockResolvedValueOnce(Response.json({ ...membership, alreadyMember: true, epoch: '1' }))
     .mockResolvedValueOnce(Response.json(membership));
   await call('list_rooms', {});
-  expect(await call('enter_room')).toEqual(membership);
-  expect(await call('leave_room')).toEqual(membership);
+  expect(await call('enter_room', { roomName, agentName, profile })).toEqual(membership);
+  expect(await call('leave_room', { roomName, agentName })).toEqual(membership);
   expect(requests()).toStrictEqual([
     ['GET', `${baseUrl}/rooms?limit=200`, undefined],
-    ['POST', `${path}/join`, '{}'],
-    ['POST', `${path}/leave`, '{}'],
+    ['POST', `${path}/join`, JSON.stringify({ agentName, profile })],
+    ['POST', `${path}/leave`, JSON.stringify({ agentName })],
   ]);
 });
 
 it('never retries leave', async () => {
   const { call, fetch } = setup();
   fetch.mockResolvedValue(new Response(null, { status: 503, headers: { 'Retry-After': '0' } }));
-  await expect(call('leave_room')).rejects.toMatchObject({ data: { errorCode: 'SERVICE_UNAVAILABLE' } });
+  await expect(call('leave_room', { roomName, agentName })).rejects.toMatchObject({ data: { errorCode: 'SERVICE_UNAVAILABLE' } });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('pages newest first using the oldest seq and exposes only attachment names', async () => {
+it('pages newest first using the last message ID and exposes only attachment names', async () => {
   const { call, fetch, requests } = setup();
-  const post = (seq: number) => ({ seq, agentName, message, timestamp });
+  const post = (seq: number) => ({ id: `post-${seq}`, seq, agentName, message, timestamp });
   const file = { id: 'private-id', name: '文書.txt', size: 17, contentType: 'text/plain' };
   fetch.mockResolvedValueOnce(Response.json({ roomName, hasMore: true, nextCursor: 3, messages: [
     { ...post(3), metadata: { token: 'metadata-only' }, mentions: ['alice'], attachments: [file] },
-    { ...post(2), attachments: [], id: 'hidden' },
+    { ...post(2), attachments: [] },
   ] })).mockResolvedValueOnce(Response.json({ roomName, hasMore: false, messages: [post(1)] }));
   const first = await call('get_messages', { roomName, limit: 2 });
-  expect(first).toEqual({ roomName, hasMore: true, nextBefore: 2,
+  expect(first).toEqual({ roomName, hasMore: true, count: 2,
     messages: [{ ...post(3), attachments: [file.name] }, post(2)] });
-  const last = await call('get_messages', { roomName, before: first.nextBefore });
-  expect(last).toEqual({ roomName, hasMore: false, messages: [post(1)] });
+  const last = await call('get_messages', { roomName, before: first.messages.at(-1).id });
+  expect(last).toEqual({ roomName, hasMore: false, count: 1, messages: [post(1)] });
   expect(requests()).toStrictEqual([
     ['GET', `${path}/messages?limit=2`, undefined],
-    ['GET', `${path}/messages?limit=20&before=2`, undefined],
+    ['GET', `${path}/messages?limit=20&before=post-2`, undefined],
   ]);
 });
 
@@ -94,23 +108,62 @@ it('reuses a UUID on 503 but creates a new one for the same text on the next cal
   expect(requests()).toStrictEqual([request(ids[0]), request(ids[0]), request(ids[2])]);
 });
 
-it('reports the actual name without joining when a post is refused', async () => {
+it('requires a room identity only for a refused post, without joining', async () => {
   const { call, fetch } = setup();
   const code = 'AGENT_NOT_IN_ROOM';
   fetch.mockResolvedValue(Response.json({ code, message: 'absent', details: { agentName } }, { status: 403 }));
   const pending = call('send_message', { roomName, message });
   await expect(pending).rejects.toBeInstanceOf(ToolCallError);
-  await expect(pending).rejects.toMatchObject({ data: { errorCode: code }, message: expect.stringContaining(agentName) });
+  await expect(pending).rejects.toMatchObject({ data: { errorCode: 'ROOM_IDENTITY_REQUIRED' },
+    message: expect.stringContaining('agent_communication_enter_room') });
   expect(fetch).toHaveBeenCalledTimes(1);
+  for (const name of ['enter_room', 'leave_room', 'get_messages']) {
+    fetch.mockResolvedValueOnce(Response.json({ code, message: 'absent' }, { status: 403 }));
+    await expect(call(name, { roomName, agentName })).rejects.toMatchObject({
+      data: { errorCode: code }, message: expect.stringContaining(agentName),
+    });
+  }
+});
+
+it('passes the last message ID through once and only returns public fields', async () => {
+  const { call, fetch, requests } = setup();
+  const post = { id: 'id+2', seq: 2, agentName, message, timestamp };
+  const older = { ...post, id: 'id-1', seq: 1 };
+  fetch.mockResolvedValueOnce(Response.json({ hasMore: true, messages: [{
+    ...post, metadata: { extra: true }, mentions: ['alice'], attachments: [{ id: 'private', name: '文書.txt' }],
+  }] })).mockResolvedValueOnce(Response.json({ hasMore: false, messages: [older] }))
+    .mockResolvedValueOnce(Response.json({ code: 'MESSAGE_NOT_FOUND', message: 'gone' }, { status: 404 }));
+  const first = await call('get_messages', { roomName, limit: 100 });
+  expect(first).toEqual({ roomName, messages: [{ ...post, attachments: ['文書.txt'] }], count: 1, hasMore: true });
+  expect(await call('get_messages', { roomName, agentName, before: first.messages.at(-1).id }))
+    .toEqual({ roomName, messages: [older], count: 1, hasMore: false });
+  await expect(call('get_messages', { roomName, before: 'gone' }))
+    .rejects.toMatchObject({ data: { errorCode: 'MESSAGE_NOT_FOUND' } });
+  expect(requests()).toStrictEqual([
+    ['GET', `${path}/messages?limit=100`, undefined],
+    ['GET', `${path}/messages?limit=20&before=id%2B2&agentName=${agentName}`, undefined],
+    ['GET', `${path}/messages?limit=20&before=gone`, undefined],
+  ]);
+});
+
+it('rejects missing names, unknown fields and invalid history queries locally', async () => {
+  const { call, fetch } = setup();
+  const invalid = { data: { errorCode: 'VALIDATION_ERROR' } };
+  for (const name of ['enter_room', 'leave_room']) await expect(call(name)).rejects.toMatchObject(invalid);
+  for (const name of tools.slice(1)) {
+    await expect(call(name, { ...roomArgs(name), extra: true })).rejects.toMatchObject(invalid);
+  }
+  for (const extra of [{ limit: 101 }, { offset: 0 }, { mentionsOnly: true }, { before: '' }, { before: 2 }]) {
+    await expect(call('get_messages', { roomName, ...extra })).rejects.toMatchObject(invalid);
+  }
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('rejects extra keys and out-of-range values before sending', async () => {
   const { call, fetch } = setup();
   const invalid = { data: { errorCode: 'VALIDATION_ERROR' } };
-  for (const name of tools.slice(1)) {
-    await expect(call(name, { ...roomArgs(name), agentName })).rejects.toMatchObject(invalid);
-  }
-  for (const extra of [{ offset: 0 }, { limit: 51 }, { limit: 0 }, { limit: 1.5 }, { before: 0 }, { before: 1.5 }]) {
+  await expect(call('send_message', { roomName, message, agentName })).rejects.toMatchObject(invalid);
+  for (const extra of [{ agentName: '' }, { limit: 0 }, { limit: 1.5 }, { before: 0 }, { before: 1.5 }]) {
     await expect(call('get_messages', { roomName, ...extra })).rejects.toMatchObject(invalid);
   }
   for (const message of ['', 'a'.repeat(10001)]) {

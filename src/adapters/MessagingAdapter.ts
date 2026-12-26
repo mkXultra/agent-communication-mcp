@@ -1,7 +1,7 @@
 import { LockService } from '../services/LockService.js';
 import { RoomNotFoundError, AgentNotInRoomError, ValidationError } from '../errors/index.js';
 import { Message } from '../types/index.js';
-import type { IMessagingAPI } from '../features/messaging/index.js';
+import type { GetMessagesParams, IMessagingAPI } from '../features/messaging/index.js';
 import { getDataDirectory } from '../utils/dataDir.js';
 import { getCloudBackend, type CloudBackend, type DownloadAttachmentResult } from '../cloud/index.js';
 import type { ApiAttachmentPurgePreview, ApiAttachmentPurgeResult } from '../cloud/types.js';
@@ -80,7 +80,7 @@ export class MessagingAdapter {
     };
   }
   
-  async getMessages(params: { agentName?: string; roomName: string; limit?: number; offset?: number; mentionsOnly?: boolean }): Promise<{ roomName: string; messages: Message[]; count: number; hasMore: boolean }> {
+  async getMessages(params: GetMessagesParams): Promise<{ roomName: string; messages: Message[]; count: number; hasMore: boolean }> {
     if (this.cloud) {
       return this.cloud.messaging.getMessages(params);
     }

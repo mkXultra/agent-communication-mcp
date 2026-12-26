@@ -76,6 +76,7 @@ export const getMessagesInputSchema = z.object({
   roomName: roomNameSchema,
   agentName: agentNameSchema.optional(),
   limit: z.number().int().min(1).max(1000).optional().default(20),
+  before: z.string().min(1).optional(),
   offset: z.number().int().min(0).optional().default(0),
   mentionsOnly: z.boolean().optional().default(false),
 });

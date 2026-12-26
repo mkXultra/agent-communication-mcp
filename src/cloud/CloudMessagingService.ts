@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'crypto';
 import path from 'path';
-import { AgentNotInRoomError, AppError, RoomNotFoundError } from '../errors/index.js';
+import { AgentNotInRoomError, AppError, MessageNotFoundError, RoomNotFoundError } from '../errors/index.js';
 import { WAIT_CONSTANTS } from '../features/messaging/constants.js';
 import { MessageValidator } from '../features/messaging/MessageValidator.js';
 import type { GetMessagesParams, WaitForMessagesParams } from '../features/messaging/types/messaging.types.js';
@@ -208,13 +208,7 @@ export class CloudMessagingService {
    * `before` paging. `mentionsOnly` is filtered on the client so paging stays exact; like the API's, it keeps the
    * server's notices (agentName `system`).
    */
-  async getMessages(params: {
-    agentName?: string;
-    roomName: string;
-    limit?: number;
-    offset?: number;
-    mentionsOnly?: boolean;
-  }): Promise<{ roomName: string; messages: Message[]; count: number; hasMore: boolean }> {
+  async getMessages(params: GetMessagesParams): Promise<{ roomName: string; messages: Message[]; count: number; hasMore: boolean }> {
     const { roomName, agentName } = params;
     if (!isValidName(roomName)) throw new RoomNotFoundError(String(roomName));
 
@@ -234,6 +228,7 @@ export class CloudMessagingService {
     // One more than needed tells whether there is more.
     const needed = offset + limit + 1;
     let queryAgent = agentName || undefined;
+    let seekingId = validated.before;
     let before: number | undefined;
     const collected: ApiMessage[] = [];
 
@@ -241,7 +236,7 @@ export class CloudMessagingService {
       let page: ApiMessageList;
       try {
         page = await this.api.getMessages(roomName, {
-          limit: mentionFilter ? PAGE_LIMIT : Math.min(PAGE_LIMIT, needed - collected.length),
+          limit: seekingId || mentionFilter ? PAGE_LIMIT : Math.min(PAGE_LIMIT, needed - collected.length),
           ...(before !== undefined ? { before } : {}),
           ...(queryAgent ? { agentName: queryAgent } : {}),
         });
@@ -254,11 +249,16 @@ export class CloudMessagingService {
       }
 
       for (const message of page.messages) {
+        if (seekingId) {
+          if (message.id === seekingId) seekingId = undefined;
+          continue;
+        }
         if (!mentionFilter || passesMentionsOnly(message, mentionFilter)) collected.push(message);
       }
       if (collected.length >= needed || !page.hasMore || page.messages.length === 0) break;
       before = page.messages[page.messages.length - 1]!.seq;
     }
+    if (seekingId) throw new MessageNotFoundError(seekingId);
 
     const messages = collected.slice(offset, offset + limit).map(toToolMessage);
     return { roomName, messages, count: messages.length, hasMore: collected.length > offset + limit };

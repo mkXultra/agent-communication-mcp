@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { StorageError } from '../../errors/AppError';
+import { MessageNotFoundError, StorageError } from '../../errors/AppError';
 import { Message, MessageStorageData, GetMessagesParams } from './types/messaging.types';
 import { getDataDirectory } from '../../utils/dataDir';
 import { LockService } from '../../services/LockService';
@@ -61,7 +61,7 @@ export class MessageStorage {
       try {
         await fs.access(filePath);
       } catch {
-        // File doesn't exist, return empty result
+        if (params.before) throw new MessageNotFoundError(params.before);
         return { messages: [], hasMore: false };
       }
 
@@ -84,17 +84,21 @@ export class MessageStorage {
         }
       }
 
-      // Filter by mentions if requested
+      // Reverse send order first so stable sorting keeps same-millisecond posts newest first.
+      const newestFirst = (messages: Message[]) =>
+        messages.reverse().sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       let filteredMessages = allMessages;
+      if (params.before) {
+        const index = newestFirst(allMessages).findIndex(msg => msg.id === params.before);
+        if (index < 0) throw new MessageNotFoundError(params.before);
+        filteredMessages = allMessages.slice(index + 1);
+      }
       if (params.mentionsOnly && params.agentName) {
-        filteredMessages = allMessages.filter(msg => 
+        filteredMessages = filteredMessages.filter(msg =>
           msg.mentions.includes(params.agentName!)
         );
       }
-
-      // Sort by timestamp (newest first). The file is in send order, so reverse it first: messages sent
-      // within the same millisecond then also come newest first (sort is stable).
-      filteredMessages.reverse().sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      if (!params.before) newestFirst(filteredMessages);
 
       // Apply pagination
       const startIndex = offset;
@@ -107,7 +111,7 @@ export class MessageStorage {
         hasMore
       };
     } catch (error) {
-      if (error instanceof StorageError) {
+      if (error instanceof StorageError || error instanceof MessageNotFoundError) {
         throw error;
       }
       throw new StorageError(

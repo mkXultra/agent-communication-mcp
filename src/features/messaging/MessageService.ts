@@ -81,8 +81,9 @@ export class MessageService {
     
     // Room existence check is handled by MessagingAdapter
     
-    // Check cache first
-    const cachedResult = this.cache.get(validatedParams);
+    // Another connection can clear the room, so always look up a before ID in storage.
+    const cache = validatedParams.before ? undefined : this.cache;
+    const cachedResult = cache?.get(validatedParams);
     if (cachedResult) {
       return cachedResult;
     }
@@ -98,8 +99,7 @@ export class MessageService {
       hasMore: result.hasMore
     };
     
-    // Cache the result
-    this.cache.set(validatedParams, response);
+    cache?.set(validatedParams, response);
     
     return response;
   }

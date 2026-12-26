@@ -27,6 +27,7 @@ export interface GetMessagesParams {
   roomName: string;
   agentName?: string;
   limit?: number;
+  before?: string;
   offset?: number;
   mentionsOnly?: boolean;
 }
