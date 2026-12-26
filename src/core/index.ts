@@ -3,6 +3,7 @@ import { CloudTransportError } from '../cloud/errors.js';
 import { listRooms } from '../cloud/listRooms.js';
 import { AppError } from '../errors/index.js';
 import { handleListRooms, listRoomsTool } from '../tools/room.js';
+import { remoteTools } from './remoteTools.js';
 import { toolError } from './toolError.js';
 
 export interface AgoraTransport {
@@ -38,10 +39,11 @@ export interface ChatCore {
 }
 
 function cancelled() {
-  return new CloudTransportError('Cloud API request GET /rooms failed: cancelled');
+  return new CloudTransportError('Cloud API request failed: cancelled');
 }
 
-export function createChatCore({ agora }: { agora: AgoraTransport }): ChatCore {
+export function createChatCore({ agora, roomTools }: { agora: AgoraTransport; roomTools?: boolean }): ChatCore {
+  const remote = roomTools ? remoteTools : [];
   const api = new CloudApiClient({ apiUrl: agora.baseUrl }, {
     fetch(url, init) {
       // A retry or the next page can start after callTool has already rejected.
@@ -51,12 +53,15 @@ export function createChatCore({ agora }: { agora: AgoraTransport }): ChatCore {
   });
 
   return {
-    tools: [listRoomsTool as ToolDefinition],
+    tools: [listRoomsTool as ToolDefinition, ...remote.map(tool => tool.definition)],
     async callTool(name, args, { signal } = {}) {
       let onAbort: (() => void) | undefined;
       try {
-        if (name !== listRoomsTool.name) throw new AppError(`Unknown tool: ${name}`, 'UNKNOWN_TOOL', 404);
-        const run = () => handleListRooms(args, { listRooms: () => listRooms(api, signal) }) as Promise<ToolResult>;
+        const tool = remote.find(tool => tool.definition.name === name);
+        if (!tool && name !== listRoomsTool.name) throw new AppError(`Unknown tool: ${name}`, 'UNKNOWN_TOOL', 404);
+        const run = () => tool
+          ? tool.run(api, args, signal)
+          : handleListRooms(args, { listRooms: () => listRooms(api, signal) }) as Promise<ToolResult>;
         if (!signal) return await run();
         if (signal.aborted) throw cancelled();
 
