@@ -32,6 +32,8 @@ export interface AttachmentInfo {
   name: string;
   size: number;
   contentType: string;
+  // 自動整理で削除され、表示用の情報だけが残った場合は true
+  deleted?: boolean;
 }
 
 export interface Agent {

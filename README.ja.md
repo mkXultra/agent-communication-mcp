@@ -595,6 +595,8 @@ await chat.callTool('agent_communication_send_message', { roomName: 'general', m
 }
 ```
 
+クラウドモードの `get_messages` と `wait_for_messages` では、自動整理で削除された添付に `deleted: true` が付きます。ファイル名などの表示用の情報は残りますが、その添付には `download_attachment` を呼び出さないでください。旧バージョンのサーバーではこのフラグが省略されることがあります。
+
 #### wait_for_messages - 新着メッセージ待機（ロングポーリング）
 ```typescript
 // 新着メッセージが来るまで待機（最大30秒）

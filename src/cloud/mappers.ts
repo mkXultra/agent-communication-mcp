@@ -33,7 +33,13 @@ export function toToolMessage(message: ApiMessage): Message {
     ...(message.metadata !== undefined ? { metadata: message.metadata } : {}),
     ...(message.attachments && message.attachments.length > 0
       ? {
-          attachments: message.attachments.map(({ id, name, size, contentType }) => ({ id, name, size, contentType })),
+          attachments: message.attachments.map(({ id, name, size, contentType, deleted }) => ({
+            id,
+            name,
+            size,
+            contentType,
+            ...(deleted !== undefined ? { deleted } : {}),
+          })),
         }
       : {}),
   };
