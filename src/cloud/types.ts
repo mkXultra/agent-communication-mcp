@@ -219,6 +219,8 @@ export interface ApiAttachmentPurgeResult {
 
 export interface ApiRoomStatus {
   roomName: string;
+  members?: { agentName: string; status: 'online' | 'offline' }[];
+  membersTruncated?: boolean;
   epoch?: string;
   messageCount: number;
   agentCount: number;

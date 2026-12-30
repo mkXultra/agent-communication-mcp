@@ -1,26 +1,18 @@
 // Agent Communication MCP Server - room tools in cloud mode
 // list_rooms / create_room / enter_room / leave_room / list_room_users over docs/api.yaml.
 
-import { AgentNotInRoomError, RoomAlreadyExistsError, RoomNotFoundError } from '../errors/index.js';
+import { AgentNotInRoomError, RoomNotFoundError } from '../errors/index.js';
+import type { CreateRoomInput } from '../schemas/room.schema.js';
 import type { AgentProfile, Room } from '../types/entities.js';
 import { CloudApiClient } from './CloudApiClient.js';
 import { CloudWaitService } from './CloudWaitService.js';
+import { createRoom, roomExists } from './createRoom.js';
+import { listRoomUsers } from './listRoomUsers.js';
 import { listRooms } from './listRooms.js';
 import type { ApiMemberList } from './types.js';
-import {
-  agentNameValidationError,
-  descriptionValidationError,
-  isValidName,
-  profileValidationError,
-  roomNameValidationError,
-} from './validation.js';
+import { agentNameValidationError, isValidName, profileValidationError } from './validation.js';
 
-export interface CloudRoomUser {
-  name: string;
-  status: 'online' | 'offline';
-  messageCount: number;
-  profile?: AgentProfile;
-}
+export type { CloudRoomUser } from './listRoomUsers.js';
 
 /** Key of a room x agent pair in the join-epoch map (a validated name cannot contain the separator). */
 function joinKey(roomName: string, agentName: string): string {
@@ -44,23 +36,8 @@ export class CloudRoomsService {
     return listRooms(this.api);
   }
 
-  /** create_room: POST /rooms (409 -> RoomAlreadyExistsError). Does not enter the room. Cloud mode forwards `ephemeral` (D22). */
-  async createRoom(params: {
-    roomName: string;
-    description?: string;
-    ephemeral?: boolean;
-  }): Promise<{ success: boolean; roomName: string; ephemeral: boolean }> {
-    const invalid = roomNameValidationError(params.roomName) ?? descriptionValidationError(params.description);
-    if (invalid) {
-      // File mode reports an existing room before it validates the input.
-      if (isValidName(params.roomName) && (await this.roomExists(params.roomName))) {
-        throw new RoomAlreadyExistsError(params.roomName);
-      }
-      throw invalid;
-    }
-    const result = await this.api.createRoom(params.roomName, params.description, { ephemeral: params.ephemeral });
-    // D22: a server older than 0.11.0 does not return the flag; a missing value means false.
-    return { success: result.success, roomName: result.roomName, ephemeral: result.ephemeral ?? false };
+  createRoom(params: CreateRoomInput) {
+    return createRoom(this.api, params);
   }
 
   /** enter_room: POST /rooms/{roomName}/join (404 -> RoomNotFoundError). Re-entering succeeds. One request. */
@@ -114,34 +91,12 @@ export class CloudRoomsService {
     }
   }
 
-  /** list_room_users: GET /rooms/{roomName}/members, offline members included. */
-  async listRoomUsers(params: { roomName: string }): Promise<{ roomName: string; users: CloudRoomUser[]; onlineCount: number }> {
-    const { roomName } = params;
-    if (!isValidName(roomName)) throw new RoomNotFoundError(String(roomName));
-    const list = await this.api.listMembers(roomName, true);
-    const users = list.members
-      .map(
-        (member): CloudRoomUser => ({
-          name: member.agentName,
-          status: member.status,
-          // Presence.messageCount is never incremented by the file mode either.
-          messageCount: 0,
-          ...(member.profile !== undefined ? { profile: member.profile } : {}),
-        }),
-      )
-      .sort((a, b) => a.name.localeCompare(b.name));
-    return { roomName, users, onlineCount: list.onlineCount };
+  listRoomUsers(params: { roomName: string }) {
+    return listRoomUsers(this.api, params);
   }
 
-  async roomExists(roomName: string): Promise<boolean> {
-    if (!isValidName(roomName)) return false;
-    try {
-      await this.api.listMembers(roomName, false);
-      return true;
-    } catch (error) {
-      if (error instanceof RoomNotFoundError) return false;
-      throw error;
-    }
+  roomExists(roomName: string): Promise<boolean> {
+    return roomExists(this.api, roomName);
   }
 
   /** Names of all members (online and offline), like RoomsAdapter.getRoomUsers. */

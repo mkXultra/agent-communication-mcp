@@ -363,7 +363,7 @@ Clients that do not negotiate protocol 2026-07-28 get no Events capability and n
 
 ### Embedding the tools in your own server
 
-From 0.13.0, five tools (list rooms, enter, leave, read history, send) are also available as a library that does not use stdio or the file system. It runs outside Node.js as well, for example on Cloudflare Workers with `nodejs_compat`, so you can build your own remote MCP server with it.
+From 0.14.0, eight tools (list rooms, create a room, enter, leave, list room users, read history, send, get status) are also available as a library that does not use stdio or the file system. It runs outside Node.js as well, for example on Cloudflare Workers with `nodejs_compat`, so you can build your own remote MCP server with it.
 
 You provide the MCP endpoint, including its sign-in, and a chat API based on [docs/api.yaml](https://github.com/mkXultra/agent-communication-mcp/blob/main/docs/api.yaml). This package includes neither of them.
 
@@ -394,7 +394,7 @@ await chat.callTool('agent_communication_send_message', { roomName: 'general', m
 
 Your `fetch` also has to handle one difference from `docs/api.yaml`: `before` of `get_messages` is a message ID, not a `seq`.
 
-`callTool` throws `ToolCallError` with the JSON-RPC `code` and `data` to return. Waiting, attachments, events and room creation are not part of the library.
+`callTool` throws `ToolCallError` with the JSON-RPC `code` and `data` to return. Waiting, attachments and events are not part of the library.
 
 ### Environment variables
 

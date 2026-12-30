@@ -1,11 +1,15 @@
 import { randomUUID } from 'crypto';
 import type { CloudApiClient } from '../cloud/CloudApiClient.js';
+import { createRoom } from '../cloud/createRoom.js';
+import { getStatus } from '../cloud/getStatus.js';
+import { listRoomUsers } from '../cloud/listRoomUsers.js';
 import type { ApiJoinResult, ApiLeaveResult, ApiMessageList, ApiSendMessageResult } from '../cloud/types.js';
 import { AgentNotInRoomError, RoomIdentityRequiredError } from '../errors/index.js';
 import { getMessagesInputSchema, publicSendMessageInputSchema } from '../schemas/message.schema.js';
-import { enterRoomSchema, leaveRoomSchema } from '../schemas/room.schema.js';
+import { createRoomSchema, enterRoomSchema, getStatusSchema, leaveRoomSchema, listRoomUsersSchema } from '../schemas/index.js';
+import { getStatusTool, handleGetStatus } from '../tools/management.js';
 import { getMessagesTool, sendMessageTool } from '../tools/messaging.js';
-import { enterRoomTool, leaveRoomTool } from '../tools/room.js';
+import { cloudCreateRoomTool, enterRoomTool, handleCreateRoom, handleListRoomUsers, leaveRoomTool, listRoomUsersTool } from '../tools/room.js';
 import type { ToolDefinition, ToolResult } from './index.js';
 
 const sendInput = publicSendMessageInputSchema.pick({ roomName: true, message: true }).strict();
@@ -58,7 +62,10 @@ async function sendMessage(api: CloudApiClient, args: unknown, signal?: AbortSig
   return result({ success, messageId, roomName, timestamp, duplicate });
 }
 
-export const remoteTools = [
+export const remoteTools: {
+  definition: ToolDefinition;
+  run(api: CloudApiClient, args: unknown, signal?: AbortSignal): Promise<ToolResult>;
+}[] = [
   {
     definition: defineTool(enterRoomTool,
       'Enter before posting or subscribing on a read/write connection. All conversations on this connection ' +
@@ -83,5 +90,26 @@ export const remoteTools = [
       'Membership expires after 2 hours of inactivity unless subscribed. Even on error the message may have ' +
       'been posted. Check get_messages and never resend automatically. duplicate: true confirms a message already posted.'),
     run: sendMessage,
+  },
+  {
+    definition: cloudCreateRoomTool as ToolDefinition,
+    run(api, args, signal) {
+      const params = createRoomSchema.strict().parse(args);
+      return handleCreateRoom(params, { createRoom: () => createRoom(api, params, signal) }) as Promise<ToolResult>;
+    },
+  },
+  {
+    definition: listRoomUsersTool as ToolDefinition,
+    run(api, args, signal) {
+      const params = listRoomUsersSchema.strict().parse(args);
+      return handleListRoomUsers(params, { listRoomUsers: () => listRoomUsers(api, params, signal) }) as Promise<ToolResult>;
+    },
+  },
+  {
+    definition: defineTool(getStatusTool, 'Always returns every room; roomName does not narrow the result.'),
+    run(api, args = {}, signal) {
+      const params = getStatusSchema.strict().parse(args);
+      return handleGetStatus(params, { getStatus: () => getStatus(api, signal) }) as Promise<ToolResult>;
+    },
   },
 ];

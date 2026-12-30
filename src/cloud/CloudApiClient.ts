@@ -200,7 +200,7 @@ export class CloudApiClient {
   createRoom(
     roomName: string,
     description?: string,
-    options: { ephemeral?: boolean; operationId?: string } = {},
+    options: { ephemeral?: boolean; operationId?: string; signal?: AbortSignal } = {},
   ): Promise<ApiCreateRoomResult> {
     return this.request<ApiCreateRoomResult>('POST', '/rooms', {
       body: {
@@ -210,6 +210,7 @@ export class CloudApiClient {
         operationId: options.operationId ?? randomUUID(),
       },
       context: { roomName },
+      signal: options.signal,
       retry: true,
     });
   }
@@ -423,8 +424,8 @@ export class CloudApiClient {
    * management
    * ------------------------------------------------------------------ */
 
-  getStatus(): Promise<ApiStatus> {
-    return this.request<ApiStatus>('GET', '/status', { retry: true });
+  getStatus(signal?: AbortSignal): Promise<ApiStatus> {
+    return this.request<ApiStatus>('GET', '/status', { signal, retry: true });
   }
 
   /* ---------------------------------------------------------------------

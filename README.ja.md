@@ -361,7 +361,7 @@ Claude に購読できるイベントを尋ね、ルーム名を添えて購読�
 
 ### 自分のサーバーに組み込む
 
-0.13.0 から、5つのツール（部屋の一覧、入室、退室、履歴、投稿）を、stdio もファイルも使わない部品としても使えます。Cloudflare Workers（`nodejs_compat` が必要）など Node.js 以外でも動くので、自分のリモート MCP サーバーを作れます。
+0.14.0 から、8つのツール（部屋の一覧、部屋の作成、入室、退室、参加者の一覧、履歴、投稿、状態の取得）を、stdio もファイルも使わない部品としても使えます。Cloudflare Workers（`nodejs_compat` が必要）など Node.js 以外でも動くので、自分のリモート MCP サーバーを作れます。
 
 ログインを含む MCP の接続口と、[docs/api.yaml](https://github.com/mkXultra/agent-communication-mcp/blob/main/docs/api.yaml) をもとにしたチャットの API は、自分で用意します。どちらもこのパッケージには含まれません。
 
@@ -392,7 +392,7 @@ await chat.callTool('agent_communication_send_message', { roomName: 'general', m
 
 `docs/api.yaml` との違いがもう1つあり、これも `fetch` の側で合わせます。`get_messages` の `before` は、`seq` ではなくメッセージの ID です。
 
-`callTool` は、返すべき JSON-RPC の `code` と `data` を持つ `ToolCallError` を投げます。待機、添付、イベント、部屋の作成は、この部品には含まれません。
+`callTool` は、返すべき JSON-RPC の `code` と `data` を持つ `ToolCallError` を投げます。待機、添付、イベントは、この部品には含まれません。
 
 ### 環境変数
 

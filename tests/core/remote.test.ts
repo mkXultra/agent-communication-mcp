@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createChatCore, ToolCallError, type AgoraTransport } from '../../src/core/index.js';
-import { enterRoomTool, leaveRoomTool } from '../../src/tools/room.js';
+import { cloudCreateRoomTool, enterRoomTool, leaveRoomTool, listRoomUsersTool } from '../../src/tools/room.js';
+import { getStatusTool } from '../../src/tools/management.js';
 import { getMessagesTool, sendMessageTool } from '../../src/tools/messaging.js';
 
 const prefix = 'agent_communication_';
@@ -10,7 +11,8 @@ const path = `${baseUrl}/rooms/test-room`;
 const agentName = 'chatgpt_572b7a0d';
 const timestamp = '2026-12-26T00:00:00Z';
 const message = 'hello';
-const tools = ['list_rooms', 'enter_room', 'leave_room', 'get_messages', 'send_message'];
+const tools = ['list_rooms', 'enter_room', 'leave_room', 'get_messages', 'send_message',
+  'create_room', 'list_room_users', 'get_status'];
 const roomArgs = (name: string) => name === 'send_message' ? { roomName, message }
   : name === 'enter_room' || name === 'leave_room' ? { roomName, agentName } : { roomName };
 
@@ -27,7 +29,7 @@ function setup() {
   return { core, agora, fetch, call, requests };
 }
 
-it('exposes and dispatches the four additions only when enabled', async () => {
+it('exposes and dispatches the seven additions only when enabled', async () => {
   const { core, agora, fetch } = setup();
   expect(core.tools.map(t => t.name)).toEqual(tools.map(name => prefix + name));
   const basic = createChatCore({ agora });
@@ -46,6 +48,90 @@ it('uses the PC schemas with only the history agent name made optional', () => {
     expect(remote.inputSchema).toStrictEqual(tool === getMessagesTool
       ? { ...tool.inputSchema, required: ['roomName'] } : tool.inputSchema);
   }
+  expect(core.tools.slice(5)).toStrictEqual([cloudCreateRoomTool, listRoomUsersTool, {
+    ...getStatusTool,
+    description: getStatusTool.description + '. Always returns every room; roomName does not narrow the result.',
+  }]);
+});
+
+it('replays the same creation on 503 and reports a conflict for a new call', async () => {
+  const { call, fetch, requests } = setup();
+  const args = { roomName, description: 'meeting', ephemeral: true };
+  const created = { success: true, roomName, ephemeral: true };
+  const code = 'ROOM_ALREADY_EXISTS';
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '0' } }))
+    .mockResolvedValueOnce(Response.json({ ...created, epoch: '1' }))
+    .mockResolvedValueOnce(Response.json({ code, message: 'exists' }, { status: 409 }));
+  expect(await call('create_room', args)).toEqual(created);
+  await expect(call('create_room', args)).rejects.toMatchObject({ data: { errorCode: code } });
+  const ids = fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)).operationId);
+  for (const id of ids) expect(id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  expect(ids[0]).not.toBe(ids[2]);
+  const request = (operationId: string) => ['POST', baseUrl + '/rooms', JSON.stringify({ ...args, operationId })];
+  expect(requests()).toStrictEqual([request(ids[0]), request(ids[0]), request(ids[2])]);
+});
+
+it('lists sorted users including offline profiles', async () => {
+  const { call, fetch, requests } = setup();
+  const profile = { role: 'reviewer', metadata: { project: 'demo' } };
+  fetch.mockResolvedValueOnce(Response.json({ onlineCount: 1, members: [
+    { agentName, status: 'online' }, { agentName: 'alice', status: 'offline', profile },
+  ] }));
+  expect(await call('list_room_users')).toEqual({ roomName, onlineCount: 1, users: [
+    { name: 'alice', status: 'offline', messageCount: 0, profile },
+    { name: agentName, status: 'online', messageCount: 0 },
+  ] });
+  expect(requests()).toStrictEqual([['GET', path + '/members?includeOffline=true', undefined]]);
+});
+
+const statusRequest = ['GET', baseUrl + '/status', undefined];
+const online = (agentName: string) => ({ agentName, status: 'online' });
+const membersRequest = (room: string) => ['GET', `${baseUrl}/rooms/${room}/members?includeOffline=false`, undefined];
+
+it('returns all 40 rooms and counts each online name once from status alone', async () => {
+  const { call, fetch, requests } = setup();
+  const rooms = Array.from({ length: 40 }, (_, i) => ({
+    roomName: 'room' + i, onlineCount: 1, messageCount: 2, storageBytes: 3,
+    members: [online(i < 2 ? agentName : 'user' + i), { agentName: 'gone', status: 'offline' }],
+  }));
+  fetch.mockResolvedValueOnce(Response.json({ rooms, totalRooms: 40, totalMessages: 80, totalOnline: 40 }));
+  expect(await call('get_status', { roomName: 'room0' })).toEqual({
+    rooms: rooms.map(({ roomName: name }) => ({ name, onlineUsers: 1, totalMessages: 2, storageSize: 3 })),
+    totalRooms: 40, totalMessages: 80, totalOnlineUsers: 39,
+  });
+  expect(requests()).toStrictEqual([statusRequest]);
+});
+
+it('fetches only the truncated room to count all 106 users', async () => {
+  const { call, fetch, requests } = setup();
+  const members = Array.from({ length: 105 }, (_, i) => online('user' + i));
+  fetch.mockResolvedValueOnce(Response.json({ rooms: [
+    { roomName: 'small', onlineCount: 1, members: [online(agentName)] },
+    { roomName, onlineCount: 105, members: members.slice(0, 100), membersTruncated: true },
+  ] })).mockResolvedValueOnce(Response.json({ members }));
+  expect((await call('get_status')).totalOnlineUsers).toBe(106);
+  expect(requests()).toStrictEqual([statusRequest, membersRequest(roomName)]);
+});
+
+it('looks up legacy rooms, deduplicating names and skipping a deleted room', async () => {
+  const { call, fetch, requests } = setup();
+  const names = ['one', 'two', 'deleted'];
+  fetch.mockResolvedValueOnce(Response.json({ rooms: names.map(roomName => ({ roomName, onlineCount: 2 })) }))
+    .mockResolvedValueOnce(Response.json({ members: [online(agentName), online('alice')] }))
+    .mockResolvedValueOnce(Response.json({ members: [online(agentName), online('bob')] }))
+    .mockResolvedValueOnce(Response.json({ code: 'ROOM_NOT_FOUND', message: 'gone' }, { status: 404 }));
+  expect((await call('get_status')).totalOnlineUsers).toBe(3);
+  expect(requests()).toStrictEqual([statusRequest, ...names.map(membersRequest)]);
+});
+
+it('accepts omitted status arguments and uses onlineCount for a single occupied room', async () => {
+  const { core, fetch, requests } = setup();
+  fetch.mockResolvedValueOnce(Response.json({ rooms: [
+    { roomName, onlineCount: 105, membersTruncated: true }, { roomName: 'empty', onlineCount: 0 },
+  ] }));
+  const result = await core.callTool(prefix + 'get_status', undefined);
+  expect(JSON.parse(result.content[0]!.text).totalOnlineUsers).toBe(105);
+  expect(requests()).toStrictEqual([statusRequest]);
 });
 
 it('lists, joins with a chosen name and profile and leaves by name', async () => {
@@ -152,6 +238,7 @@ it('rejects missing names, unknown fields and invalid history queries locally', 
   for (const name of ['enter_room', 'leave_room']) await expect(call(name)).rejects.toMatchObject(invalid);
   for (const name of tools.slice(1)) {
     await expect(call(name, { ...roomArgs(name), extra: true })).rejects.toMatchObject(invalid);
+    await expect(call(name, { ...roomArgs(name), roomName: 'bad/name' })).rejects.toMatchObject(invalid);
   }
   for (const extra of [{ limit: 101 }, { offset: 0 }, { mentionsOnly: true }, { before: '' }, { before: 2 }]) {
     await expect(call('get_messages', { roomName, ...extra })).rejects.toMatchObject(invalid);
