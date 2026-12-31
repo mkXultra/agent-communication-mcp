@@ -604,6 +604,8 @@ In cloud mode every message carries `seq`, its position in the room (see [Messag
 }
 ```
 
+In cloud mode, `get_messages` and `wait_for_messages` can return attachments with `deleted: true` after automatic cleanup. The filename and other metadata are still available for display. Skip `download_attachment` for these entries. Older servers may omit the flag.
+
 #### wait_for_messages - Wait for new messages (long polling)
 ```typescript
 // Wait until a new message arrives (up to 30 seconds)

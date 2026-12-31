@@ -46,6 +46,7 @@ const attachmentInfoSchema = z.object({
   name: z.string(),
   size: z.number(),
   contentType: z.string(),
+  deleted: z.boolean().optional(),
 });
 
 // send_message ツール（実装済み）

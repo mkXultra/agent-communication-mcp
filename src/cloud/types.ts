@@ -91,6 +91,8 @@ export interface ApiAttachment {
   name: string;
   size: number;
   contentType: string;
+  /** True when automatic retention left only display metadata for this attachment. */
+  deleted?: boolean;
 }
 
 export interface ApiMessage {
