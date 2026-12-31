@@ -15,12 +15,10 @@ import {
   FileNotFoundError,
   ValidationError,
 } from '../errors/index.js';
-import { MAX_ATTACHMENT_BYTES } from './limits.js';
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from './limits.js';
 
-export { MAX_ATTACHMENT_BYTES };
+export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
 
-/** docs/api.yaml `sendMessage.attachments.maxItems`. */
-export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 /** The Content-Type of a file whose extension is not in {@link CONTENT_TYPES}. */
 export const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 

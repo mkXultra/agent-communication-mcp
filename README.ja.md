@@ -392,7 +392,14 @@ await chat.callTool('agent_communication_send_message', { roomName: 'general', m
 
 `docs/api.yaml` との違いがもう1つあり、これも `fetch` の側で合わせます。`get_messages` の `before` は、`seq` ではなくメッセージの ID です。
 
-`callTool` は、返すべき JSON-RPC の `code` と `data` を持つ `ToolCallError` を投げます。待機、添付、イベントは、この部品には含まれません。
+`callTool` は、返すべき JSON-RPC の `code` と `data` を持つ `ToolCallError` を投げます。待機、ダウンロード、イベントは、この部品には含まれません。
+
+`roomTools: true` のとき、`createChatCore` で添付について2つの設定を個別に指定できます。
+
+- `attachmentDetails: true` にすると、`get_messages` は添付ごとに `{ id, name, size, contentType }` を返します。既定ではファイル名だけを返します。
+- アップロード処理を `uploadAttachments(roomName, files, signal)` として渡すと、`send_message` が `attachments` を10件まで受け付けます。引数の検査後、配列が空でなければこの関数を1回呼びます。上の4項目を持つオブジェクトを入力順に並べた配列を Promise で返してください。部品はその ID で投稿し、結果に配列を含めます。部品がエクスポートする `AppError` を投げると投稿を中止できます。
+
+添付の入力形式は使う側で決めます。設定を変えても `chat.tools` は変わりません。ツール定義は部品どうしで共有するので、`tools/list` 用に `attachments` を足す前に、`send_message` の定義とその中の `inputSchema`、`properties` をそれぞれコピーしてください。
 
 ### 環境変数
 

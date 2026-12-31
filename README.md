@@ -394,7 +394,14 @@ await chat.callTool('agent_communication_send_message', { roomName: 'general', m
 
 Your `fetch` also has to handle one difference from `docs/api.yaml`: `before` of `get_messages` is a message ID, not a `seq`.
 
-`callTool` throws `ToolCallError` with the JSON-RPC `code` and `data` to return. Waiting, attachments and events are not part of the library.
+`callTool` throws `ToolCallError` with the JSON-RPC `code` and `data` to return. Waiting, downloads and events are outside the library.
+
+With `roomTools: true`, you can set two independent options on `createChatCore`.
+
+- Set `attachmentDetails: true` for `get_messages` to return `{ id, name, size, contentType }` for each attachment. By default it returns file names.
+- Supply your own `uploadAttachments(roomName, files, signal)` to let `send_message` accept up to 10 entries in `attachments`. After validating the arguments, the library calls your function once for a nonempty array. Return a promise for an array of the same four-field objects in input order. The library posts their IDs and includes the objects in the result. You can throw the exported `AppError` to stop the post.
+
+You define the file format. The options leave `chat.tools` unchanged. Tool definitions are shared across instances, so copy the `send_message` definition, its `inputSchema` and its `properties` before adding `attachments` for `tools/list`.
 
 ### Environment variables
 

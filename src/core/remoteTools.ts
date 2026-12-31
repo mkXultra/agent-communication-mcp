@@ -1,7 +1,9 @@
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import type { CloudApiClient } from '../cloud/CloudApiClient.js';
 import { createRoom } from '../cloud/createRoom.js';
 import { getStatus } from '../cloud/getStatus.js';
+import { MAX_ATTACHMENTS_PER_MESSAGE } from '../cloud/limits.js';
 import { listRoomUsers } from '../cloud/listRoomUsers.js';
 import type { ApiJoinResult, ApiLeaveResult, ApiMessageList, ApiSendMessageResult } from '../cloud/types.js';
 import { AgentNotInRoomError, RoomIdentityRequiredError } from '../errors/index.js';
@@ -10,9 +12,12 @@ import { createRoomSchema, enterRoomSchema, getStatusSchema, leaveRoomSchema, li
 import { getStatusTool, handleGetStatus } from '../tools/management.js';
 import { getMessagesTool, sendMessageTool } from '../tools/messaging.js';
 import { cloudCreateRoomTool, enterRoomTool, handleCreateRoom, handleListRoomUsers, leaveRoomTool, listRoomUsersTool } from '../tools/room.js';
-import type { ToolDefinition, ToolResult } from './index.js';
+import type { AttachmentOptions, ToolDefinition, ToolResult } from './index.js';
 
 const sendInput = publicSendMessageInputSchema.pick({ roomName: true, message: true }).strict();
+const sendWithAttachments = sendInput.extend({
+  attachments: z.array(z.unknown()).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
+});
 const historyInput = getMessagesInputSchema.pick({
   roomName: true, agentName: true, limit: true, before: true,
 }).strict().refine(({ limit }) => limit <= 100, { path: ['limit'], message: 'Maximum limit is 100' });
@@ -37,7 +42,7 @@ function membership(action: 'join' | 'leave') {
   };
 }
 
-async function getMessages(api: CloudApiClient, args: unknown, signal?: AbortSignal) {
+async function getMessages(api: CloudApiClient, args: unknown, signal: AbortSignal | undefined, { attachmentDetails }: AttachmentOptions) {
   const { limit, before, ...context } = historyInput.parse(args);
   const { roomName, agentName } = context;
   const page = await api.request<ApiMessageList>('GET', `/rooms/${encodeURIComponent(roomName)}/messages`, {
@@ -45,26 +50,30 @@ async function getMessages(api: CloudApiClient, args: unknown, signal?: AbortSig
   });
   const messages = page.messages.map(({ id, seq, agentName, message, timestamp, attachments }) => ({
     id, seq, agentName, message, timestamp,
-    attachments: attachments?.length ? attachments.map(file => file.name) : undefined,
+    attachments: attachments?.length ? attachments.map(({ id, name, size, contentType }) =>
+      attachmentDetails ? { id, name, size, contentType } : name) : undefined,
   }));
   return result({ roomName, messages, count: messages.length, hasMore: page.hasMore });
 }
 
-async function sendMessage(api: CloudApiClient, args: unknown, signal?: AbortSignal) {
-  const { roomName, message } = sendInput.parse(args);
+async function sendMessage(api: CloudApiClient, args: unknown, signal: AbortSignal | undefined, { uploadAttachments }: AttachmentOptions) {
+  const input = uploadAttachments ? sendWithAttachments : sendInput;
+  const { roomName, message, attachments: files }: z.infer<typeof sendWithAttachments> = input.parse(args);
+  const attachments = uploadAttachments && files?.length ? await uploadAttachments(roomName, files, signal) : undefined;
+  const body = { message, clientMessageId: randomUUID(), attachments: attachments?.map(file => file.id) };
   const { success, messageId, timestamp, duplicate } = await api.request<ApiSendMessageResult>(
     'POST', `/rooms/${encodeURIComponent(roomName)}/messages`,
-    { body: { message, clientMessageId: randomUUID() }, context: { roomName }, signal, retry: true },
+    { body, context: { roomName }, signal, retry: true },
   ).catch(error => {
     if (error instanceof AgentNotInRoomError) throw new RoomIdentityRequiredError(roomName);
     throw error;
   });
-  return result({ success, messageId, roomName, timestamp, duplicate });
+  return result({ success, messageId, roomName, timestamp, duplicate, attachments });
 }
 
 export const remoteTools: {
   definition: ToolDefinition;
-  run(api: CloudApiClient, args: unknown, signal?: AbortSignal): Promise<ToolResult>;
+  run(api: CloudApiClient, args: unknown, signal: AbortSignal | undefined, options: AttachmentOptions): Promise<ToolResult>;
 }[] = [
   {
     definition: defineTool(enterRoomTool,

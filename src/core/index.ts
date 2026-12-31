@@ -1,10 +1,19 @@
 import { CloudApiClient } from '../cloud/CloudApiClient.js';
 import { CloudTransportError } from '../cloud/errors.js';
 import { listRooms } from '../cloud/listRooms.js';
+import type { ApiAttachment } from '../cloud/types.js';
 import { AppError } from '../errors/index.js';
 import { handleListRooms, listRoomsTool } from '../tools/room.js';
 import { remoteTools } from './remoteTools.js';
 import { toolError } from './toolError.js';
+
+export { AppError };
+export type UploadAttachments = (roomName: string, files: unknown[], signal?: AbortSignal) => Promise<ApiAttachment[]>;
+
+export interface AttachmentOptions {
+  attachmentDetails?: boolean;
+  uploadAttachments?: UploadAttachments;
+}
 
 export interface AgoraTransport {
   baseUrl: string;
@@ -42,7 +51,9 @@ function cancelled() {
   return new CloudTransportError('Cloud API request failed: cancelled');
 }
 
-export function createChatCore({ agora, roomTools }: { agora: AgoraTransport; roomTools?: boolean }): ChatCore {
+export function createChatCore(
+  { agora, roomTools, ...attachments }: { agora: AgoraTransport; roomTools?: boolean } & AttachmentOptions,
+): ChatCore {
   const remote = roomTools ? remoteTools : [];
   const api = new CloudApiClient({ apiUrl: agora.baseUrl }, {
     fetch(url, init) {
@@ -60,7 +71,7 @@ export function createChatCore({ agora, roomTools }: { agora: AgoraTransport; ro
         const tool = remote.find(tool => tool.definition.name === name);
         if (!tool && name !== listRoomsTool.name) throw new AppError(`Unknown tool: ${name}`, 'UNKNOWN_TOOL', 404);
         const run = () => tool
-          ? tool.run(api, args, signal)
+          ? tool.run(api, args, signal, attachments)
           : handleListRooms(args, { listRooms: () => listRooms(api, signal) }) as Promise<ToolResult>;
         if (!signal) return await run();
         if (signal.aborted) throw cancelled();

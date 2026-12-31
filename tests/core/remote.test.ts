@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createChatCore, ToolCallError, type AgoraTransport } from '../../src/core/index.js';
+import { AppError, createChatCore, ToolCallError, type AgoraTransport, type UploadAttachments } from '../../src/core/index.js';
 import { cloudCreateRoomTool, enterRoomTool, leaveRoomTool, listRoomUsersTool } from '../../src/tools/room.js';
 import { getStatusTool } from '../../src/tools/management.js';
 import { getMessagesTool, sendMessageTool } from '../../src/tools/messaging.js';
@@ -276,4 +276,67 @@ it.each(tools.slice(1))('forwards cancellation to an in-flight %s request', asyn
   controller.abort();
   await expect(pending).rejects.toMatchObject({ data: { errorCode: 'SERVICE_UNAVAILABLE' } });
   expect(fetch.mock.calls[0]![1].signal?.aborted).toBe(true);
+});
+
+const uploaded = ['z', 'a'].map(id => ({ id, name: id + '.txt', size: 17, contentType: 'text/plain' }));
+const send = prefix + 'send_message';
+const post = { roomName, message, attachments: [{ key: 'first' }, 'second'] };
+
+function withUploads() {
+  const { agora, fetch, core: plain } = setup();
+  const uploadAttachments = vi.fn<UploadAttachments>().mockResolvedValue(uploaded);
+  return { fetch, plain, uploadAttachments, core: createChatCore({ agora, roomTools: true, uploadAttachments }) };
+}
+
+it('exposes only four attachment fields on request and keeps shared definitions unchanged', async () => {
+  const { core, agora, fetch, call } = setup();
+  const definitions = structuredClone(core.tools);
+  const detailed = createChatCore({ agora, roomTools: true, attachmentDetails: true, uploadAttachments: vi.fn() });
+  expect(detailed.tools).toStrictEqual(definitions);
+  const attachments = uploaded.map(file => ({ ...file, deleted: true }));
+  fetch.mockImplementation(async () => Response.json({ messages: [{ attachments }] }));
+  const history = await detailed.callTool(prefix + 'get_messages', { roomName });
+  expect(JSON.parse(history.content[0]!.text).messages[0].attachments).toEqual(uploaded);
+  expect((await call('get_messages')).messages[0].attachments).toEqual(['z.txt', 'a.txt']);
+});
+
+it('uploads once and retries the same ordered IDs and clientMessageId on 503', async () => {
+  const { core, fetch, uploadAttachments } = withUploads();
+  const { signal } = new AbortController();
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '0' } }))
+    .mockResolvedValueOnce(Response.json({ success: true }));
+  const result = await core.callTool(send, post, { signal });
+  expect(uploadAttachments).toHaveBeenCalledExactlyOnceWith(roomName, post.attachments, signal);
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+  expect(bodies).toEqual([{ message, clientMessageId: expect.any(String), attachments: ['z', 'a'] }, bodies[0]]);
+  expect(JSON.parse(result.content[0]!.text)).toEqual({ success: true, roomName, attachments: uploaded });
+});
+
+it('validates before uploading, rejecting attachments by default and ignoring empty arrays when enabled', async () => {
+  const { core, fetch, plain, uploadAttachments } = withUploads();
+  const invalid = { data: { errorCode: 'VALIDATION_ERROR' } };
+  await expect(plain.callTool(send, post)).rejects.toMatchObject(invalid);
+  for (const extra of [{ message: 'a'.repeat(10001) }, { attachments: Array(11).fill(1) },
+    { attachments: 'bad' }, { roomName: 'bad/name' }, { extra: true }]) {
+    await expect(core.callTool(send, { ...post, ...extra })).rejects.toMatchObject(invalid);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockResolvedValueOnce(Response.json({ success: true }));
+  const result = await core.callTool(send, { ...post, attachments: [] });
+  expect(uploadAttachments).not.toHaveBeenCalled();
+  expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).not.toHaveProperty('attachments');
+  expect(JSON.parse(result.content[0]!.text)).not.toHaveProperty('attachments');
+});
+
+it('never posts after upload failure or cancellation during upload', async () => {
+  const { core, fetch, uploadAttachments } = withUploads();
+  const controller = new AbortController();
+  uploadAttachments.mockRejectedValueOnce(new AppError('too large', 'LIMIT', 413));
+  await expect(core.callTool(send, post)).rejects.toMatchObject({
+    code: -32602, message: 'MCP error -32602: too large', data: { errorCode: 'LIMIT' },
+  });
+  const pending = core.callTool(send, post, { signal: controller.signal });
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ data: { errorCode: 'SERVICE_UNAVAILABLE' } });
+  expect(fetch).not.toHaveBeenCalled();
 });
